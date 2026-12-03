@@ -1,0 +1,78 @@
+/* 어드민: 노트북 화면 기준, 좁은 화면에서도 깨지지 않게 */
+.page-admin { font-size: 16px; }
+.page-admin #app { max-width: 60rem; margin: 0 auto; padding: 2.4rem 1.2rem 5rem; display: grid; gap: 1.2rem; }
+
+.admin-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
+.admin-head h1 { font-size: 1.5rem; margin-right: auto; }
+
+.title-row { display: flex; gap: 0.6rem; align-items: end; }
+.title-row .field { flex: 1; }
+
+.tools { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+.tools .grow { flex: 1; }
+
+.q-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.6rem; }
+.q-item {
+  display: grid;
+  grid-template-columns: auto 2.4rem minmax(0, 1fr) auto;
+  gap: 0.8rem;
+  align-items: center;
+  padding: 0.8rem 1rem;
+  border-radius: 0.9rem;
+  background: rgba(26, 29, 69, 0.82);
+  border: 1px solid var(--line);
+}
+.q-item.dragging { opacity: 0.4; }
+.q-item.over { border-color: var(--gold); box-shadow: 0 -3px 0 var(--gold); }
+.q-item .grip { cursor: grab; color: var(--muted); user-select: none; font-size: 1.2rem; padding: 0 0.2rem; }
+.q-item .no { font-weight: 800; color: var(--gold); text-align: center; }
+.q-item .summary { min-width: 0; display: flex; gap: 0.8rem; align-items: center; }
+.q-item .thumb { width: 3.4rem; height: 3.4rem; object-fit: cover; border-radius: 0.5rem; flex: none; background: rgba(0, 0, 0, 0.3); }
+.q-item .txt { min-width: 0; display: grid; gap: 0.2rem; }
+.q-item .txt strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-item .txt small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-item .acts { display: flex; gap: 0.3rem; flex-wrap: wrap; justify-content: flex-end; }
+
+.empty { text-align: center; color: var(--muted); padding: 2.4rem 1rem; }
+
+/* 편집 대화상자 */
+dialog.editor {
+  width: min(46rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 2rem);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: var(--night-2);
+  color: var(--cream);
+}
+dialog.editor::backdrop { background: rgba(0, 0, 0, 0.6); }
+.editor form { display: grid; gap: 1rem; padding: 1.4rem; }
+.editor h2 { font-size: 1.3rem; }
+.editor textarea { min-height: 5rem; resize: vertical; }
+.editor fieldset { border: 1px solid var(--line); border-radius: 0.8rem; padding: 0.9rem; margin: 0; display: grid; gap: 0.7rem; }
+.editor legend { padding: 0 0.4rem; color: var(--muted); font-weight: 600; font-size: 0.9rem; }
+
+.img-row { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+.img-row .preview { max-width: 9rem; max-height: 5.5rem; border-radius: 0.5rem; background: rgba(0, 0, 0, 0.3); }
+.img-row input[type="file"] { display: none; }
+
+.c-row {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  gap: 0.6rem;
+  align-items: center;
+  padding: 0.6rem;
+  border-radius: 0.7rem;
+  background: rgba(255, 246, 224, 0.05);
+}
+.c-row.is-answer { outline: 2px solid var(--pine); }
+.c-row .pick { display: grid; justify-items: center; gap: 0.2rem; font-size: 0.75rem; color: var(--muted); cursor: pointer; }
+.c-row .pick input { width: 1.2rem; height: 1.2rem; accent-color: var(--pine); }
+.c-row .c-fields { display: grid; gap: 0.5rem; min-width: 0; }
+
+.time-row { display: flex; align-items: center; gap: 0.6rem; }
+.time-row input { width: 6rem; }
+
+.editor-foot { display: flex; gap: 0.6rem; justify-content: flex-end; align-items: center; }
+.editor-foot .form-msg { margin-right: auto; }
+.q-item .thumb.img-missing { font-size: 0.55rem; padding: 0.1rem; }

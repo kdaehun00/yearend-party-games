@@ -1,0 +1,25 @@
+# 의존성
+node_modules/
+
+# 로컬 데이터(문제·사진·게임 스냅샷)와 비밀 값
+data/
+.env
+.env.*
+!.env.example
+
+# 내보내기 백업 파일(문제·정답·사진이 들어 있다)
+quiz-export-*.json
+
+# 이미지 파일은 레포에 넣지 않는다(사진은 어드민에서 올려 DB에만 둔다)
+*.jpg
+*.jpeg
+*.png
+*.gif
+*.webp
+*.heic
+*.bmp
+*.svg
+
+# 기타
+.DS_Store
+npm-debug.log*

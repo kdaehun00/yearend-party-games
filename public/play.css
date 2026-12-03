@@ -1,0 +1,263 @@
+/* 참가자 화면: 휴대폰 세로 기준 */
+.page-play { font-size: 17px; }
+
+.page-play #app {
+  width: min(30rem, 100%);
+  min-height: 100vh;
+  min-height: 100dvh;
+  margin: 0 auto;
+  padding: calc(1.6rem + env(safe-area-inset-top)) 1rem calc(1.2rem + env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.play-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0.6rem 0.9rem;
+  border-radius: 999px;
+  background: rgba(8, 9, 28, 0.5);
+  border: 1px solid var(--line);
+  font-weight: 700;
+}
+.play-head .nick { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.play-head .score { flex: none; color: var(--gold); font-variant-numeric: tabular-nums; }
+
+.play-body { flex: 1; display: flex; flex-direction: column; gap: 1rem; min-height: 0; }
+
+.center {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.9rem;
+  text-align: center;
+}
+.center h1 { font-size: 1.7rem; line-height: 1.3; }
+.center .sub { color: var(--muted); line-height: 1.5; }
+.hero-num {
+  font-size: 6.5rem;
+  font-weight: 900;
+  line-height: 1;
+  color: var(--gold);
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 2rem rgba(242, 195, 91, 0.45);
+}
+.hero-nick {
+  font-size: 2rem;
+  font-weight: 800;
+  padding: 0.5rem 1.2rem;
+  border-radius: 1rem;
+  background: rgba(242, 195, 91, 0.14);
+  border: 1px solid rgba(242, 195, 91, 0.5);
+  max-width: 100%;
+}
+.pill {
+  display: inline-block;
+  padding: 0.3rem 0.9rem;
+  border-radius: 999px;
+  background: rgba(255, 246, 224, 0.1);
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+
+/* 입장 */
+.join { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 1.4rem; }
+.join-title { text-align: center; display: grid; gap: 0.4rem; }
+.join-title .kicker { color: var(--gold); font-weight: 700; letter-spacing: 0.2em; font-size: 0.85rem; }
+.join-title h1 { font-size: 2rem; }
+.join form { display: grid; gap: 1rem; }
+.join input { font-size: 1.3rem; font-weight: 700; }
+.join input.code { text-align: center; letter-spacing: 0.5em; font-size: 2rem; font-variant-numeric: tabular-nums; }
+
+/* 문제 */
+.timer {
+  flex: none;
+  height: 0.7rem;
+  border-radius: 999px;
+  background: rgba(255, 246, 224, 0.12);
+  overflow: hidden;
+}
+.timer > i {
+  display: block;
+  height: 100%;
+  width: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--gold-deep), var(--gold));
+  transform-origin: left center;
+}
+.timer.low > i { background: var(--berry); }
+.q-meta { display: flex; justify-content: space-between; color: var(--muted); font-weight: 700; font-size: 0.9rem; }
+.q-text { font-size: 1.15rem; font-weight: 700; line-height: 1.4; }
+.q-img { width: 100%; max-height: 24vh; object-fit: contain; border-radius: 0.8rem; background: rgba(0, 0, 0, 0.25); }
+
+/*
+ * 문제 화면(#app.fit): 화면 높이에 딱 맞추고 보기는 항상 스크롤 없이 보이게 한다.
+ * 문구가 길면 문구 칸(.q-box)만 줄어들어 그 안에서 스크롤된다. 참가자는 큰 화면에서 문제를 읽으므로
+ * 휴대폰에서는 보기가 우선이다. 줄어드는 순서는 문구 칸 → 이미지 보기 → 본문 이미지이고
+ * (flex-shrink 비율), 문구가 짧아 넘치지 않으면 아무것도 줄지 않아 예전 모양 그대로다.
+ */
+.page-play #app.fit { height: 100%; height: 100dvh; }
+#app.fit .q-meta, #app.fit .status-line { flex: none; }
+.q-box { position: relative; flex: 0 1000 auto; min-height: 1.6rem; display: flex; flex-direction: column; }
+/* 긴 문구(111자 이상)는 칸이 줄어들어도 두 줄 남짓은 남긴다. */
+.q-box.long { min-height: 3.6rem; }
+.q-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.q-box.more .q-scroll {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.8rem), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 1.8rem), transparent);
+}
+/* 아래에 더 볼 문구가 남았을 때만 보인다. 누르면 한 화면만큼 내려간다. */
+.q-more {
+  appearance: none;
+  display: none;
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  padding: 0.15rem 0.7rem;
+  border: 1px solid rgba(242, 195, 91, 0.6);
+  border-radius: 999px;
+  background: rgba(8, 9, 28, 0.9);
+  color: var(--gold);
+  font-size: 0.75rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.q-box.more .q-more { display: block; }
+#app.fit .q-img { flex: 0 1 auto; min-height: 3.5rem; }
+
+.choices { flex: 1; display: grid; gap: 0.7rem; grid-auto-rows: 1fr; }
+.choices.has-img { grid-template-columns: 1fr 1fr; }
+.choice {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  min-height: 4.2rem;
+  padding: 0.8rem 1rem;
+  border: 2px solid transparent;
+  border-radius: 1rem;
+  background: var(--choice-bg);
+  color: var(--cream);
+  font-size: 1.15rem;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform 0.08s ease, opacity 0.2s ease;
+}
+.choice:active:not(:disabled) { transform: scale(0.97); }
+.choice:disabled { cursor: default; opacity: 0.4; }
+.choice.picked, .choice.picked:disabled { opacity: 1; border-color: var(--gold); box-shadow: 0 0 0 3px rgba(242, 195, 91, 0.3); }
+.choice .c-main { flex: 1; min-width: 0; display: grid; gap: 0.5rem; }
+/* 긴 보기 문구(41자 이상, 71자 이상)는 글씨를 줄여 4개가 한 화면에 들어가게 한다. 40자까지는 그대로다. */
+.choice.long { font-size: 1rem; line-height: 1.3; }
+.choice.xlong { gap: 0.6rem; min-height: 0; padding: 0.35rem 0.7rem; font-size: 0.85rem; line-height: 1.2; }
+.choice.xlong .label-badge { font-size: 0.9rem; }
+.choice .c-img { width: 100%; max-height: 8.5rem; object-fit: contain; border-radius: 0.6rem; background: rgba(0, 0, 0, 0.25); }
+/* 이미지 보기: 2열. 라벨은 이미지 모서리에 겹치고 이미지는 남는 높이만큼 줄어들어 한 화면에 들어간다. */
+.choices.has-img { grid-auto-rows: minmax(0, 1fr); }
+.choices.has-img .choice {
+  position: relative;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.3rem;
+  min-height: 0;
+  padding: 0.5rem;
+  font-size: 1rem;
+  line-height: 1.25;
+  text-align: center;
+}
+.choices.has-img .choice .label-badge {
+  position: absolute;
+  top: 0.3rem;
+  left: 0.3rem;
+  z-index: 1;
+  width: 1.8em;
+  height: 1.8em;
+  font-size: 0.9rem;
+  box-shadow: 0 0 0 2px var(--choice-bg);
+}
+.choices.has-img .choice .c-main { display: flex; flex-direction: column; justify-content: center; gap: 0.3rem; min-height: 0; }
+.choices.has-img .choice .c-img { flex: 1 1 0; min-height: 3rem; max-height: none; }
+.choices.has-img .choice.txt-only .c-main { padding: 1.6rem 0.3rem 0.3rem; }
+.choices.has-img .choice.long { font-size: 0.85rem; }
+.choices.has-img .choice.xlong { padding: 0.5rem; font-size: 0.78rem; }
+/*
+ * 문구가 길어 자리가 모자랄 때: 이미지 보기는 이미지가 3rem 까지 줄고, 그래도 모자라면 보기 설명이 잘린다
+ * (잘린 설명은 아래가 흐려진다). 버튼 4개는 화면 안에 남는다.
+ */
+#app.fit .choices.has-img { flex: 1 100 auto; min-height: 12rem; }
+#app.fit .choices.has-img .choice { overflow: hidden; }
+#app.fit .choices.has-img .choice .c-img { flex: 1 100 5.5rem; }
+#app.fit .choices.has-img .choice .c-main > span { flex: 0 1 auto; min-height: 0; overflow: hidden; }
+.choice .c-main > span.cut {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 1.2em), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 1.2em), transparent);
+}
+
+.status-line { text-align: center; font-weight: 700; min-height: 1.5em; }
+.status-line.warn { color: #ffb5aa; }
+
+/* 결과 */
+.result-mark { font-size: 2.6rem; font-weight: 900; }
+.result-mark.ok { color: var(--pine); }
+.result-mark.no { color: var(--berry); }
+.result-mark.late { color: var(--muted); font-size: 1.9rem; line-height: 1.35; }
+.gain { font-size: 3.4rem; font-weight: 900; color: var(--gold); font-variant-numeric: tabular-nums; }
+.answer-box {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.7rem 1rem;
+  border-radius: 1rem;
+  background: rgba(79, 179, 138, 0.16);
+  border: 1px solid rgba(79, 179, 138, 0.6);
+  font-weight: 700;
+  text-align: left;
+  max-width: 100%;
+}
+.answer-box img { max-height: 5rem; max-width: 8rem; border-radius: 0.5rem; }
+
+/* 순위 목록 */
+.rank-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; width: 100%; }
+.rank-list li {
+  display: grid;
+  grid-template-columns: 2.6rem 1fr auto;
+  gap: 0.6rem;
+  align-items: center;
+  padding: 0.55rem 0.8rem;
+  border-radius: 0.8rem;
+  background: rgba(255, 246, 224, 0.07);
+  font-weight: 700;
+}
+.rank-list li.me { background: rgba(242, 195, 91, 0.2); outline: 1px solid var(--gold); }
+.rank-list .r { color: var(--gold); font-variant-numeric: tabular-nums; }
+.rank-list .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rank-list .s { font-variant-numeric: tabular-nums; color: var(--muted); }
+.scroll { overflow-y: auto; }
+
+.pre { white-space: pre-line; }
+.center.tight { flex: none; padding: 0.8rem 0; }
+
+/* 낮은 화면(예: 375x667): 여백을 줄여 보기 4개가 스크롤 없이 들어가게 한다. */
+@media (max-height: 700px) {
+  .page-play #app {
+    padding-top: calc(1.4rem + env(safe-area-inset-top));
+    padding-bottom: calc(0.7rem + env(safe-area-inset-bottom));
+    gap: 0.6rem;
+  }
+  .play-body { gap: 0.6rem; }
+  .play-head { padding: 0.45rem 0.9rem; }
+  .q-img { max-height: 20vh; }
+  .choices { gap: 0.5rem; }
+  .choice { min-height: 3.4rem; padding: 0.55rem 0.9rem; }
+  .status-line { font-size: 0.95rem; }
+}

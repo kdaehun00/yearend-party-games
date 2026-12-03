@@ -1,0 +1,26 @@
+# Render 블루프린트: 웹 서비스 1개.
+# DB는 외부 Postgres(Supabase 등)의 연결 문자열을 DATABASE_URL에 직접 넣는 것을 기본으로 한다.
+# Render Postgres를 쓰려면 README의 "선택: Render Postgres 쓰기"를 따른다.
+services:
+  - type: web
+    name: yearend-party-games
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: 24.22.1
+      # sync: false 인 값은 블루프린트를 처음 만들 때 Render 대시보드에서 입력한다.
+      - key: ADMIN_PASSWORD
+        sync: false
+      # 필수. 비어 있으면 서버가 기동을 거부한다(파일 저장으로 뜨면 재시작 때 문제가 전부 사라지므로).
+      # Render는 파일 시스템이 휘발성이므로 ALLOW_FILE_STORE=1은 여기에 넣지 않는다.
+      - key: DATABASE_URL
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
