@@ -1,12 +1,13 @@
 // 진행자 화면 (프로젝터 1080p). state 스냅샷 + players / progress 이벤트로 그린다.
 import {
-  $, h, MOCK, LABELS, api, loginView, openSocket, emitAck, countdownTo, setBanner, toast,
+  $, h, MOCK, PREVIEW, LABELS, api, loginView, openSocket, emitAck, countdownTo, setBanner, toast,
   imgEl, preloadImages, fmt, confetti, sfx, loadMock, mountMock, guarded, stateSignature,
 } from './common.js';
 import {
   kindOf, itemNo, recordText, errorText, signedText, secText, createStopClock, runStopwatch, digitPainter,
   hideAfterOf, targetOf, HANDS, HAND_ORDER, handOf, outcomeOf, betOptionsOf, minStakeOf, betLabel,
 } from './mini.js';
+import { planBoard } from './board.js';
 
 const app = $('#app');
 
@@ -24,6 +25,11 @@ let busy = false;
 let footMsg = '';
 let drawerOpen = false;
 let asking = null; // 화면 안 확인 창: { title, detail, okLabel, event }
+let menuOpen = false; // 상단 "게임 메뉴"(게임 종료·새 게임 만들기)가 펼쳐져 있는지
+let board = null; // 진행 중인 순위표 연출: { start, finish }. 연출이 끝나면 null
+let autoDeadline = 0; // 정답 공개 뒤 서버가 순위표로 넘기는 시각(performance.now 기준). 예정이 없으면 0
+let autoTotal = 1; // 그 자동 전환의 전체 길이(ms). 정답 공개 state 를 처음 받았을 때의 남은 시간
+let holdUntil = 0; // 자동 전환이 걸린 정답 공개에서 순위표로 넘어온 직후, 이 시각까지의 "다음"은 받지 않는다
 let mockQr = '';
 let tickKey = ''; // 카운트다운 효과음을 이미 낸 "단계:숫자"
 const seenPlayers = new Set(); // 로비에서 새로 들어온 이름만 등장 효과를 준다
@@ -34,6 +40,9 @@ function stop() {
   stopTimer?.();
   stopTimer = null;
   restartTimer = null;
+  // 순위표 연출 중에 화면을 다시 그리면 그 자리에서 최종 상태로 끝낸다.
+  board?.finish();
+  board = null;
 }
 
 /** 현재 deadline 까지 카운트다운을 건다. 같은 단계의 state 가 다시 오면 restartTimer 로 마감만 고친다. */
@@ -63,7 +72,8 @@ function nextAction(s) {
       return { label: { stop: '곧 타이머가 시작됩니다', rps: '곧 가위바위보를 시작합니다' }[kindOf(s)] || '곧 문제가 나옵니다', event: null };
     case 'open':
       return { label: { stop: '기록 받는 중…', rps: '베팅 받는 중…' }[kindOf(s)] || '답변 받는 중…', event: null };
-    case 'reveal': return { label: '순위 보기', event: 'host:next' };
+    // 일반 문제는 서버가 잠시 뒤 순위표로 넘긴다(autoNextMs). 버튼은 그 전에 바로 넘길 때 쓴다.
+    case 'reveal': return { label: autoOf(s) ? '지금 순위 보기' : '순위 보기', event: 'host:next' };
     case 'leaderboard':
       return { label: s.questionIndex + 1 >= s.questionCount ? '시상식으로' : kindOf(s) === 'quiz' ? '다음 문제' : '다음으로', event: 'host:next' };
     case 'podium':
@@ -71,6 +81,12 @@ function nextAction(s) {
     default: return { label: '', event: null };
   }
 }
+
+/** 정답 공개 화면에 자동 전환이 걸려 있는지. 미니게임이거나 꺼져 있으면(옛 서버 포함) 필드가 없다. */
+const autoOf = (s) => s.phase === 'reveal' && Number.isFinite(s.autoNextMs) && s.autoNextMs >= 0;
+// 자동 전환이 걸린 정답 공개에서 순위표로 넘어온 직후에는 "다음"을 이만큼 받지 않는다(서버가 넘겼든 내가 넘겼든).
+// 전환 시각 앞뒤로 겹쳐 누른 입력이 순위표 연출을 끊거나 순위표를 건너뛰어 다음 문제로 가는 것을 막는다.
+const AUTO_HOLD_MS = 800;
 
 const HOST_ERRORS = {
   EMPTY_QUIZ: '등록된 문제가 없습니다. 어드민(/admin)에서 문제를 먼저 등록하세요.',
@@ -83,7 +99,8 @@ async function send(event, payload = {}) {
   footMsg = '';
   syncFoot();
   const res = await emitAck(socket, event, payload);
-  if (!res.ok) footMsg = HOST_ERRORS[res.error] || `요청을 처리하지 못했습니다. (${res.error})`;
+  // stale: 누른 사이에 단계가 이미 넘어갔다(자동 전환과 겹침). 서버가 넘기지 않았고, 알릴 것도 없다.
+  if (!res.ok && !res.stale) footMsg = HOST_ERRORS[res.error] || `요청을 처리하지 못했습니다. (${res.error})`;
   // 키 반복·연타로 단계를 두 번 넘기지 않도록 잠깐 더 잠근다.
   setTimeout(() => {
     busy = false;
@@ -108,8 +125,18 @@ function syncFoot() {
 
 function goNext() {
   if (!state) return;
+  if (performance.now() < holdUntil) return;
+  // 순위표 연출 중의 첫 "다음"은 서버에 보내지 않고 연출만 건너뛴다. 한 번 더 누르면 다음 단계로 간다.
+  if (board) {
+    board.finish();
+    return;
+  }
   const act = nextAction(state);
-  if (act.event) send(act.event);
+  if (!act.event) return;
+  // 보고 누른 단계·문항을 함께 보낸다. 그 사이 서버가 넘어갔으면 서버가 무시한다(stale).
+  if (act.event === 'host:next') {
+    send(act.event, { from: state.phase, ...(Number.isInteger(state.questionIndex) ? { questionIndex: state.questionIndex } : {}) });
+  } else send(act.event);
 }
 
 async function kick(p) {
@@ -123,6 +150,7 @@ async function kick(p) {
 /** 게임을 지우는 조작은 화면 안 확인 창을 거친다(서버는 확인 없이 바로 지운다). */
 function ask(question) {
   asking = question;
+  menuOpen = false;
   render();
 }
 
@@ -140,7 +168,7 @@ function confirmDialog() {
       if (e.target === e.currentTarget) closeAsk();
     },
   },
-  h('div', { class: 'confirm card', role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': 'confirm-title', 'aria-describedby': 'confirm-detail' },
+  h('div', { class: `confirm card${asking.shown ? ' again' : ''}`, role: 'alertdialog', 'aria-modal': 'true', 'aria-labelledby': 'confirm-title', 'aria-describedby': 'confirm-detail' },
     h('h2', { id: 'confirm-title', text: title }),
     h('p', { id: 'confirm-detail', text: detail }),
     h('div', { class: 'confirm-actions' },
@@ -153,6 +181,202 @@ function confirmDialog() {
           send(event);
         },
       }))));
+}
+
+/* ---------- 게임 메뉴 (진행 중 종료 · 새 게임) ---------- */
+
+const MENU_PHASES = new Set(['lobby', 'intro', 'open', 'reveal', 'leaderboard', 'podium']);
+/** 최종 순위 화면은 아래 막대의 버튼을 그대로 쓴다. 미리보기에는 지울 게임이 없다. */
+const hasMenu = (s) => !PREVIEW && MENU_PHASES.has(s.phase);
+
+/** 메뉴만 펼치고 접는다. 화면을 다시 그리지 않아 진행 중인 연출·타이머를 건드리지 않는다. */
+function setMenu(open) {
+  menuOpen = open;
+  const list = $('#game-menu');
+  if (list) list.hidden = !open;
+  $('#game-menu-btn')?.setAttribute('aria-expanded', String(open));
+}
+
+function gameMenu(s) {
+  const n = playerCount(s);
+  const started = s.phase !== 'lobby';
+  const lost = started
+    ? `참가자 ${n}명의 점수와 순위가 모두 사라집니다.`
+    : n > 0 ? `입장한 참가자 ${n}명이 모두 나가게 됩니다.` : '참가 코드가 사라집니다.';
+  const item = (label, cls, question) => h('button', {
+    class: `btn${cls}`, type: 'button', role: 'menuitem', text: label, onclick: () => ask(question),
+  });
+  return h('div', { class: 'menu-wrap' },
+    h('button', {
+      class: 'btn small', id: 'game-menu-btn', type: 'button', text: '게임 메뉴',
+      'aria-haspopup': 'menu', 'aria-controls': 'game-menu', 'aria-expanded': String(menuOpen),
+      onclick: () => setMenu(!menuOpen),
+    }),
+    h('div', { class: 'game-menu card', id: 'game-menu', role: 'menu', 'aria-label': '게임 메뉴', hidden: !menuOpen },
+      item('게임 종료', ' danger', {
+        title: started ? '진행 중인 게임을 종료할까요?' : '게임을 종료할까요?',
+        detail: `${lost} 되돌릴 수 없습니다.`,
+        okLabel: '게임 종료',
+        event: 'host:end',
+      }),
+      item('새 게임 만들기', '', {
+        title: started ? '진행 중인 게임을 끝내고 새 게임을 만들까요?' : '이 게임을 닫고 새 게임을 만들까요?',
+        detail: `${lost} 참가자는 새 참가 코드로 다시 입장해야 합니다. 되돌릴 수 없습니다.`,
+        okLabel: '새 게임 만들기',
+        event: 'host:create',
+      })));
+}
+
+/* ---------- 순위표 연출 ---------- */
+
+const BOARD_LIMIT = 5; // 큰 화면에 보이는 행 수
+// 연출 시각(ms, 순위표가 그려진 순간 기준). 전체가 3.5초를 넘지 않게 잡는다(1위 강조 0.7초 포함 약 3.3초).
+const BOARD_T = { count: 550, countMs: 850, move: 1550, moveMs: 1000, calm: 250 };
+const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const easeOut = (t) => 1 - (1 - t) ** 3;
+
+function boardRow(r) {
+  const row = {
+    r,
+    rank: h('span', { class: 'r' }),
+    delta: h('span', { class: 'd' }),
+    gain: h('span', { class: 'g' }),
+    score: h('span', { class: 's' }),
+  };
+  row.li = h('li', {}, row.rank, row.delta, h('span', { class: 'n', text: r.nickname }), row.gain, row.score);
+  return row;
+}
+
+/** 행을 최종 상태(현재 순위·점수·변동)로 채운다. */
+function paintBoardRow(row) {
+  const { r } = row;
+  const d = r.rankDelta;
+  row.li.className = r.to < 3 ? 'top' : '';
+  row.rank.textContent = `${r.rank}위`;
+  row.delta.className = `d${d > 0 ? ' up' : d < 0 ? ' down' : ''}`;
+  row.delta.textContent = d > 0 ? `▲ ${d}` : d < 0 ? `▼ ${-d}` : '-';
+  // 베팅 가위바위보에서는 점수를 잃을 수 있다.
+  row.gain.className = `g${r.gained < 0 ? ' neg' : ''}`;
+  row.gain.textContent = r.gained > 0 ? `+${fmt(r.gained)}` : r.gained < 0 ? signedText(r.gained) : '';
+  row.score.textContent = fmt(r.score);
+}
+
+/**
+ * 순위표 연출: 직전 순서·직전 점수로 등장 → 얻은 점수가 붙으며 점수가 오르내림 → 행이 새 자리로 이동
+ * → 순위 번호·▲▼ 갱신. 행은 처음부터 최종 순서로 배치해 두고 transform 으로 직전 자리에 옮겨 놓았다가 푼다.
+ * 밀려나는 행은 목록 위에 겹쳐 두어(absolute) 목록 높이를 늘리지 않는다.
+ */
+function boardShow(ol, rows, rest, moved) {
+  const timers = [];
+  let raf = 0;
+  let ended = false;
+  const at = (ms, fn) => timers.push(setTimeout(() => {
+    if (!ended) fn();
+  }, ms));
+  const clearFx = (row) => {
+    row.li.classList.remove('rise', 'fall', 'out');
+    row.li.style.transform = '';
+    row.li.style.animationDelay = '';
+  };
+
+  // 등장: 직전 순위·직전 점수. 얻은 점수는 자리만 잡아 두고 숨긴다.
+  ol.classList.add('live');
+  rest?.classList.add('wait');
+  for (const row of rows) {
+    const { r } = row;
+    paintBoardRow(row);
+    row.li.className = `${r.from < 3 ? 'top' : ''}${r.leaves ? ' ghost' : ''}${r.enters ? ' out' : ''}`.trim();
+    row.rank.textContent = `${r.prevRank}위`;
+    row.delta.className = 'd';
+    row.delta.textContent = '';
+    row.gain.classList.add('hide');
+    row.score.textContent = fmt(r.prevScore);
+  }
+
+  function count() {
+    const t0 = performance.now();
+    const moving = rows.filter((row) => row.r.gained !== 0);
+    for (const row of moving) {
+      row.gain.classList.remove('hide');
+      row.gain.classList.add('pop');
+    }
+    const frame = (now) => {
+      const t = Math.min(1, (now - t0) / BOARD_T.countMs);
+      const k = easeOut(t);
+      for (const row of moving) row.score.textContent = fmt(Math.round(row.r.prevScore + row.r.gained * k));
+      if (t < 1) raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+  }
+
+  function move(place) {
+    ol.classList.add('moving');
+    for (const row of rows) {
+      const { r } = row;
+      row.li.classList.toggle('top', r.to < 3);
+      row.li.classList.toggle('out', r.leaves);
+      if (r.to < r.from) row.li.classList.add('rise');
+      else if (r.to > r.from) row.li.classList.add('fall');
+      row.li.style.transform = place(row, false);
+    }
+  }
+
+  /** 최종 상태. fx 가 true 면(끝까지 본 경우) 바뀐 순위 번호·▲▼ 와 새 1위에 짧은 강조를 준다. */
+  function land(fx) {
+    if (ended) return;
+    ended = true;
+    timers.forEach(clearTimeout);
+    cancelAnimationFrame(raf);
+    if (!fx) {
+      // 건너뛰기·다시 그리기: 전환 없이 바로 최종 상태로 둔다.
+      ol.classList.remove('moving');
+      ol.classList.add('done');
+    }
+    for (const row of rows) {
+      const { r } = row;
+      if (r.leaves) {
+        row.li.remove();
+        continue;
+      }
+      clearFx(row);
+      paintBoardRow(row);
+      if (!fx) continue;
+      if (r.rankDelta !== 0) row.delta.classList.add('pop');
+      if (r.rank !== r.prevRank) row.rank.classList.add('pop');
+      if (moved && r.to === 0 && r.from !== 0) row.li.classList.add('crown');
+    }
+    rest?.classList.remove('wait');
+    if (board === handle) board = null;
+  }
+
+  const handle = {
+    /** 화면에 붙은 뒤에 부른다(행 높이를 재야 한다). */
+    start() {
+      const stay = rows.filter((row) => !row.r.leaves);
+      const first = stay[0]?.li;
+      const step = stay.length > 1 ? stay[1].li.offsetTop - first.offsetTop : first?.offsetHeight || 0;
+      if (!first || !(step > 0)) return land(false); // 잴 수 없으면(화면에 없음) 연출 없이 최종 상태
+      const base = first.offsetTop;
+      const slot = (i) => Math.min(i, BOARD_LIMIT); // 화면 밖 자리는 목록 바로 아래 한 칸으로 모은다
+      const place = (row, before) => {
+        const { r } = row;
+        const i = slot(before ? r.from : r.to);
+        return `translateY(${r.leaves ? base + i * step : (i - r.to) * step}px)`;
+      };
+      for (const row of rows) {
+        row.li.style.transform = place(row, true);
+        row.li.style.animationDelay = `${(BOARD_LIMIT - 1 - slot(row.r.from)) * 30}ms`;
+      }
+      at(BOARD_T.count, count);
+      if (moved) {
+        at(BOARD_T.move, () => move(place));
+        at(BOARD_T.move + BOARD_T.moveMs, () => land(true));
+      } else at(BOARD_T.count + BOARD_T.countMs + BOARD_T.calm, () => land(true));
+      return undefined;
+    },
+    finish: () => land(false),
+  };
+  return handle;
 }
 
 /* ---------- 단계별 화면 ---------- */
@@ -493,27 +717,27 @@ const VIEWS = {
       }));
   },
 
-  leaderboard(s) {
-    const ranking = Array.isArray(s.ranking) ? s.ranking : [];
-    const top = ranking.filter(Boolean).slice(0, 10);
-    const rows = top.map((r, i) => {
-      const d = Number(r.rankDelta) || 0;
-      const li = h('li', { class: i < 3 ? 'top' : '' },
-        h('span', { class: 'r', text: `${r.rank}위` }),
-        h('span', { class: `d${d > 0 ? ' up' : d < 0 ? ' down' : ''}`, text: d > 0 ? `▲ ${d}` : d < 0 ? `▼ ${-d}` : '-' }),
-        h('span', { class: 'n', text: r.nickname }),
-        // 베팅 가위바위보에서는 점수를 잃을 수 있다.
-        h('span', { class: `g${r.gained < 0 ? ' neg' : ''}`, text: r.gained > 0 ? `+${fmt(r.gained)}` : r.gained < 0 ? signedText(r.gained) : '' }),
-        h('span', { class: 's', text: fmt(r.score) }));
-      li.style.animationDelay = `${(top.length - 1 - i) * 60}ms`;
-      return li;
-    });
-    return h('div', { class: 'fill board' },
-      h('h1', { text: `${qNo(s)} 순위` }),
-      h('ol', {}, rows),
-      ranking.length > top.length
-        ? h('p', { class: 'rest', text: `외 ${ranking.length - top.length}명 · 내 순위는 휴대폰에서 확인하세요` })
-        : null);
+  leaderboard(s, fresh) {
+    const plan = planBoard(s.ranking, BOARD_LIMIT);
+    const rows = plan.rows.map(boardRow);
+    const stay = rows.filter((row) => !row.r.leaves);
+    const ol = h('ol', {}, stay.map((row) => row.li));
+    const rest = plan.total > stay.length
+      ? h('p', { class: 'rest', text: `외 ${plan.total - stay.length}명 · 내 순위는 휴대폰에서 확인하세요` })
+      : null;
+    // 단계가 바뀐 첫 그리기에만, 점수나 자리가 달라진 행이 있을 때만 연출한다.
+    // 같은 state 재전송·다시 그리기·"동작 줄이기" 설정에서는 최종 상태를 바로 그린다.
+    const live = fresh && !reducedMotion() && rows.some((row) => row.r.gained !== 0 || row.r.from !== row.r.to);
+    if (live) {
+      ol.append(...rows.filter((row) => row.r.leaves).map((row) => row.li));
+      board = boardShow(ol, rows, rest, plan.moved);
+    } else {
+      stay.forEach((row, i) => {
+        paintBoardRow(row);
+        row.li.style.animationDelay = `${(stay.length - 1 - i) * 60}ms`;
+      });
+    }
+    return h('div', { class: 'fill board' }, h('h1', { text: `${qNo(s)} 순위` }), ol, rest);
   },
 
   podium(s, fresh) {
@@ -580,6 +804,30 @@ function drawer() {
 }
 
 /**
+ * 정답 공개 화면 아래 막대의 "n초 뒤 순위표". 남은 시간은 서버가 준 autoNextMs 로 잡은 autoDeadline 까지다.
+ * 시간이 다 돼도 화면은 스스로 넘어가지 않는다(서버의 leaderboard state 를 기다린다. 버튼은 계속 쓸 수 있다).
+ */
+function autoNote() {
+  const text = h('span', { class: 'auto-text' });
+  const bar = h('i');
+  let shown = -1;
+  const tick = (left) => {
+    bar.style.transform = `scaleX(${Math.min(1, left / autoTotal)})`;
+    const n = Math.ceil(left / 1000);
+    if (n === shown) return;
+    shown = n;
+    text.textContent = n > 0 ? `${n}초 뒤 순위표` : '곧 순위표';
+  };
+  // 같은 정답 공개 state 가 다시 오면(참가자 입장·강퇴) 새 예정 시각으로 다시 건다.
+  restartTimer = () => {
+    stopTimer?.();
+    stopTimer = countdownTo(autoDeadline, tick);
+  };
+  restartTimer();
+  return h('span', { class: 'auto-note', id: 'auto-note' }, text, h('span', { class: 'auto-bar', 'aria-hidden': 'true' }, bar));
+}
+
+/**
  * 화면 전체를 다시 그린다. 단계가 바뀐 첫 그리기(fresh)에만 등장 효과·효과음·색종이를 쓰고,
  * 같은 단계를 다시 그릴 때는 연출 없이 내용만 바꾼다.
  * 그리다 예외가 나도 여기서 막아 console.error 로 남기고, 다음 state 에서 처음부터 다시 그린다.
@@ -611,6 +859,8 @@ function draw(s) {
       render();
     },
   });
+  if (!hasMenu(s)) menuOpen = false;
+  const menu = hasMenu(s) ? gameMenu(s) : null;
   const top = h('header', { class: 'host-top' },
     h('span', { class: 'title', text: s.title || '송년회 스피드 퀴즈' }),
     h('span', { class: 'spacer' }),
@@ -623,6 +873,7 @@ function draw(s) {
         render();
       },
     }) : null,
+    menu,
     sound);
 
   // 단계 화면을 만들다 실패해도 위·아래 막대(다음 단계 버튼)는 살려 진행이 막히지 않게 한다.
@@ -662,6 +913,7 @@ function draw(s) {
         }),
       }));
   } else {
+    if (autoOf(s)) foot.append(autoNote());
     if (act.event) foot.append(h('span', { text: 'Space 또는 Enter' }));
     foot.append(
       h('button', {
@@ -676,9 +928,14 @@ function draw(s) {
   if (drawerOpen && inGame) app.append(drawer());
   if (asking) {
     app.append(confirmDialog());
+    // 확인 창이 떠 있는 동안 단계가 바뀌어 다시 그려도 등장 효과는 되풀이하지 않는다.
+    asking.shown = true;
     // 처음 열릴 때는 "취소"에 포커스를 둔다(Enter·Space 를 잘못 눌러도 게임이 지워지지 않게).
     $(focusId === 'confirm-ok' ? '#confirm-ok' : '#confirm-cancel')?.focus();
   } else if (focusId === 'next') $('#next')?.focus();
+  else if (focusId === 'game-menu-btn') $('#game-menu-btn')?.focus();
+  // 순위표 연출은 화면에 붙은 뒤에 시작한다(행 위치를 재야 한다).
+  board?.start();
   // 실패한 화면은 "그려진 것"으로 치지 않는다. 다음 state 가 오면 처음부터 다시 그린다.
   renderedKey = failed ? '' : key;
   renderedSig = failed ? '' : stateSignature(s);
@@ -704,13 +961,26 @@ function onState(s) {
   // 멈추기 항목의 open state 를 처음 받은 순간에만 t0 를 잡는다. 같은 항목의 state 가 다시 와도 고치지 않는다.
   const clockStarted = stopClock.sync(s);
   deadline = performance.now() + (Number(s.remainingMs) || 0);
+  if (autoOf(s)) {
+    autoDeadline = performance.now() + s.autoNextMs;
+    if (!prev || keyOf(prev) !== keyOf(s) || !autoOf(prev)) autoTotal = Math.max(1, s.autoNextMs);
+  } else autoDeadline = 0;
+  if (prev && autoOf(prev) && s.phase === 'leaderboard' && s.questionIndex === prev.questionIndex) {
+    holdUntil = performance.now() + AUTO_HOLD_MS;
+  } else if (!prev || keyOf(prev) !== keyOf(s)) holdUntil = 0;
   if (s.phase === 'idle') {
     players = null;
     drawerOpen = false;
     seenPlayers.clear();
   }
-  // 확인 창은 최종 순위 화면에서만 뜬다. 다른 진행자 창에서 게임이 바뀌었으면 닫는다.
-  if (s.phase !== 'final') asking = null;
+  // 확인 창과 게임 메뉴는 같은 게임의 단계 전환(타이머·참가자 입장)으로는 닫지 않는다.
+  // 게임이 끝났거나 다른 진행자 창에서 게임이 바뀌었을 때(참가 코드가 달라짐)만 닫는다.
+  if (s.phase === 'idle' || (prev && prev.code !== s.code)) {
+    asking = null;
+    menuOpen = false;
+    // 새 게임의 참가자 목록은 곧 players 이벤트로 온다. 그때까지 옛 이름을 보이지 않는다.
+    if (prev && prev.phase !== 'idle' && s.phase !== 'idle') players = null;
+  }
   if (s.phase !== 'open') progress = null;
   else if (s.progress) progress = { questionIndex: s.questionIndex, answered: s.progress.answered ?? 0, total: s.progress.total ?? 0 };
 
@@ -737,13 +1007,23 @@ function onKey(e) {
     closeAsk();
     return;
   }
+  if (e.key === 'Escape' && menuOpen) {
+    e.preventDefault();
+    setMenu(false);
+    return;
+  }
   if (e.key !== ' ' && e.key !== 'Enter') return;
   if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
   // 버튼·입력에 포커스가 있으면 브라우저 기본 동작(클릭)에 맡긴다. 두 번 넘어가는 것을 막는다.
   if (e.target instanceof Element && e.target.closest('button, input, textarea, select, a')) return;
-  if (!state || drawerOpen || asking) return;
+  if (!state || drawerOpen || asking || menuOpen) return;
   e.preventDefault();
   goNext();
+}
+
+/** 메뉴 밖을 누르면 메뉴를 접는다. */
+function onDocClick(e) {
+  if (menuOpen && !(e.target instanceof Element && e.target.closest('.menu-wrap'))) setMenu(false);
 }
 
 async function start() {
@@ -784,12 +1064,14 @@ async function start() {
     if (node) node.textContent = answeredText(state);
   }));
   document.addEventListener('keydown', onKey);
+  document.addEventListener('click', onDocClick);
 }
 
 function showLogin(onSuccess) {
   stop();
   state = null;
   asking = null;
+  menuOpen = false;
   renderedKey = '';
   renderedSig = '';
   setBanner(null);

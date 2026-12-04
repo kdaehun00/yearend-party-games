@@ -91,8 +91,8 @@ function findKey(value, names, path = '$') {
 
 const TEST_PASSWORD = 'unit-test-only';
 
-/** 메모리 Store로 실제 서버를 임의 포트에 띄운다. 테스트가 끝나면 닫는다. */
-async function startServer(t, { store, introMs = 30, env = {} } = {}) {
+/** 메모리 Store로 실제 서버를 임의 포트에 띄운다. 테스트가 끝나면 닫는다. 정답 공개 뒤 자동 전환은 기본으로 꺼 둔다. */
+async function startServer(t, { store, introMs = 30, revealAutoMs = 0, env = {} } = {}) {
   const { createApp } = require('../../server/app');
   const { createMemoryStore } = require('../../server/store');
   const quiet = { log() {}, warn() {}, error() {} };
@@ -100,6 +100,7 @@ async function startServer(t, { store, introMs = 30, env = {} } = {}) {
   const server = createApp({
     store: usedStore,
     introMs,
+    revealAutoMs, // 정답 공개 뒤 자동 전환은 기본으로 끈다(켜는 테스트만 값을 준다).
     log: quiet,
     env: { ADMIN_PASSWORD: TEST_PASSWORD, SESSION_SECRET: 'unit-test-secret', ...env },
   });

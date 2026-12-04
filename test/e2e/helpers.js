@@ -48,8 +48,8 @@ function makeLogin(base) {
   };
 }
 
-/** 앱을 같은 프로세스에서 임시 포트·임시 DATA_DIR(파일 Store)로 띄운다. intro만 짧게 줄인다. */
-async function startInProcess(t, { introMs = 40, dataDir, env = {} } = {}) {
+/** 앱을 같은 프로세스에서 임시 포트·임시 DATA_DIR(파일 Store)로 띄운다. intro만 짧게 줄이고, 정답 공개 뒤 자동 전환은 기본으로 끈다. */
+async function startInProcess(t, { introMs = 40, revealAutoMs = 0, dataDir, env = {} } = {}) {
   const { createApp } = require('../../server/app');
   const { createFileStore } = require('../../server/store/file');
   const dir = dataDir || tmpDir(t);
@@ -61,6 +61,7 @@ async function startInProcess(t, { introMs = 40, dataDir, env = {} } = {}) {
   const server = createApp({
     store,
     introMs,
+    revealAutoMs,
     log,
     env: { ADMIN_PASSWORD: PASSWORD, SESSION_SECRET: SECRET, ...env },
   });
@@ -72,14 +73,14 @@ async function startInProcess(t, { introMs = 40, dataDir, env = {} } = {}) {
   return { ...server, store, dataDir: dir, base, port, login: makeLogin(base), logs: () => lines.join('\n'), close };
 }
 
-/** 실제 서버 프로세스(node server/index.js)를 임시 포트·임시 DATA_DIR로 띄운다. */
+/** 실제 서버 프로세스(node server/index.js)를 임시 포트·임시 DATA_DIR로 띄운다. 정답 공개 뒤 자동 전환은 기본으로 끈다(env로 덮어쓸 수 있다). */
 async function startProcess(t, { dataDir, port, env = {} } = {}) {
   const dir = dataDir || tmpDir(t);
   const usePort = port || await freePort();
   const childEnv = { ...process.env };
   for (const key of ['DATABASE_URL', 'NODE_ENV', 'PUBLIC_ORIGIN', 'CSP', 'PGSSL', 'PGSSL_CA', 'ALLOW_FILE_STORE', 'NODE_TEST_CONTEXT']) delete childEnv[key];
   Object.assign(childEnv, {
-    PORT: String(usePort), DATA_DIR: dir, ADMIN_PASSWORD: PASSWORD, SESSION_SECRET: SECRET,
+    PORT: String(usePort), DATA_DIR: dir, ADMIN_PASSWORD: PASSWORD, SESSION_SECRET: SECRET, REVEAL_AUTO_MS: '0',
   }, env);
   const child = spawn(process.execPath, ['server/index.js'], { cwd: ROOT, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';

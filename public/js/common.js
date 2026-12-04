@@ -1,5 +1,6 @@
 // 세 화면(참가자·진행자·어드민) 공통 유틸.
 // 사용자 입력은 전부 textContent / DOM 속성으로만 넣는다. innerHTML 은 쓰지 않는다.
+import { decide } from './version.js';
 
 export const params = new URLSearchParams(location.search);
 /** `?mock=<phase>` 가 있으면 서버 없이 가짜 state / API 로 동작한다. */
@@ -170,7 +171,66 @@ export async function openSocket(role) {
   if (PREVIEW) return (await loadPreview()).createPreviewSocket(role);
   if (MOCK) return (await loadMock()).createMockSocket(role);
   if (!window.io) await loadScript('/socket.io/socket.io.js');
-  return window.io({ auth: { role } });
+  const socket = window.io({ auth: { role } });
+  watchVersion(socket);
+  return socket;
+}
+
+/* ---------- 화면 버전 감시 ---------- */
+
+// 배포로 서버가 다시 뜨면 열려 있던 탭은 옛 화면 코드로 새 서버에 다시 붙는다.
+// 서버의 화면 버전(GET /version)이 이 탭이 처음 받은 값과 달라지면 한 번만 새로고침한다.
+// 실제 소켓 경로에서만 쓴다(미리보기·mock 은 여기까지 오지 않는다).
+const VERSION_KEY = 'yp.reloadedFor'; // 이 탭이 새로고침한 버전(sessionStorage). 같은 버전으로 되풀이하지 않게 한다
+let baseVersion = null;
+let versionQueue = Promise.resolve();
+
+/** 받지 못했으면 null(404·네트워크 오류·모르는 응답 모양). 옛 서버에는 이 경로가 없을 수 있다. */
+async function fetchVersion() {
+  try {
+    const res = await fetch('/version', { cache: 'no-store', credentials: 'same-origin' });
+    if (!res.ok) return null;
+    const v = (await res.json())?.version;
+    // 'none' 은 서버가 버전을 계산하지 못했다는 뜻이다. 비교 대상으로 쓰지 않는다.
+    return typeof v === 'string' && v && v !== 'none' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+async function checkVersion() {
+  const current = await fetchVersion();
+  if (!current) return;
+  if (!baseVersion) {
+    baseVersion = current;
+    return;
+  }
+  if (current === baseVersion) return;
+  let reloadedFor = null;
+  let canRemember = true;
+  try {
+    reloadedFor = sessionStorage.getItem(VERSION_KEY);
+  } catch {
+    canRemember = false;
+  }
+  let action = decide(baseVersion, current, reloadedFor, canRemember);
+  if (action === 'reload') {
+    try {
+      sessionStorage.setItem(VERSION_KEY, current);
+    } catch {
+      action = 'warn'; // 기록하지 못하면 되풀이될 수 있으므로 새로고침하지 않는다
+    }
+  }
+  if (action === 'reload') location.reload();
+  else if (action === 'warn') setBanner('화면이 최신이 아닙니다. 새로고침해 주세요.');
+}
+
+function watchVersion(socket) {
+  const check = () => {
+    versionQueue = versionQueue.then(checkVersion).catch(() => {});
+  };
+  check(); // 기준 버전
+  socket.on('connect', check); // 재연결 포함
 }
 
 /**
@@ -194,7 +254,8 @@ export function guarded(label, fn) {
  */
 export function stateSignature(s) {
   try {
-    return JSON.stringify(s, (k, v) => (k === 'remainingMs' || k === 'playerCount' || k === 'progress' ? undefined : v));
+    // autoNextMs(정답 공개 뒤 자동 전환까지 남은 시간)는 있고 없음만 본다. 값은 보낼 때마다 줄어든다.
+    return JSON.stringify(s, (k, v) => (k === 'remainingMs' || k === 'playerCount' || k === 'progress' ? undefined : k === 'autoNextMs' ? true : v));
   } catch {
     return String(Math.random()); // 직렬화할 수 없으면 항상 다시 그린다
   }

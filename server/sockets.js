@@ -91,7 +91,13 @@ function attachSockets(io, { game, auth, store, publicOrigin }) {
     if (socket.data.role === 'host') {
       socket.join('hosts');
       handle('host:create', async () => game.create(await store.loadQuiz()));
-      handle('host:next', () => game.next());
+      // 진행자가 보고 누른 단계·문항(선택). 형식이 맞는 값만 넘기고 나머지 필드는 버린다.
+      handle('host:next', (p) => {
+        const expected = {};
+        if (typeof p.from === 'string') expected.from = p.from;
+        if (Number.isInteger(p.questionIndex)) expected.questionIndex = p.questionIndex;
+        return game.next(expected);
+      });
       handle('host:kick', (p) => game.kick(String(p.playerId)));
       handle('host:end', () => game.end());
       sendState(socket);

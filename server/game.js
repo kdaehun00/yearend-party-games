@@ -89,10 +89,12 @@ class Game extends EventEmitter {
    *   clearTimer  (handle) => void
    *   introMs     준비 카운트다운 길이(기본 3000). 테스트에서만 줄인다.
    *   watchdogMs  마감 감시 간격(기본 1000). 테스트에서만 줄인다.
+   *   revealAutoMs  일반 문제의 정답 공개 뒤 순위표로 자동으로 넘어가기까지의 시간(ms). 기본 0 = 끔.
+   *                 운영 기본값과 허용 범위는 server/app.js가 정한다. 미니게임 공개에는 적용하지 않는다.
    *   log         console 대용(기본 console)
    *   randomInt   (n) => 0..n-1. 가위바위보의 서버 손을 뽑는 데만 쓴다(기본 crypto.randomInt). 테스트에서만 바꾼다.
    */
-  constructor({ store, now, setTimer, clearTimer, introMs, watchdogMs, log, randomInt } = {}) {
+  constructor({ store, now, setTimer, clearTimer, introMs, watchdogMs, revealAutoMs, log, randomInt } = {}) {
     super();
     this.store = store || null;
     this.now = now || Date.now;
@@ -100,6 +102,8 @@ class Game extends EventEmitter {
     this.clearTimer = clearTimer || ((h) => clearTimeout(h));
     this.introMs = introMs == null ? INTRO_MS : introMs;
     this.watchdogMs = watchdogMs == null ? WATCHDOG_INTERVAL_MS : watchdogMs;
+    this.revealAutoMs = Number.isInteger(revealAutoMs) && revealAutoMs > 0 ? revealAutoMs : 0;
+    this.revealAutoAt = null; // 자동 전환 예정 시각. 타이머가 걸려 있는 동안만 값이 있다(저장하지 않는다).
     this.log = log || console;
     this.randomInt = randomInt || ((n) => crypto.randomInt(n));
     this._timer = null;
@@ -130,6 +134,7 @@ class Game extends EventEmitter {
   _cancelTimer() {
     if (this._timer != null) { this.clearTimer(this._timer); this._timer = null; }
     if (this._watchdog != null) { this.clearTimer(this._watchdog); this._watchdog = null; }
+    this.revealAutoAt = null;
   }
 
   /** 전환 타이머를 건다. 콜백에서 난 예외는 삼키지 않고 기록한다(감시 타이머가 다시 시도한다). */
@@ -159,6 +164,23 @@ class Game extends EventEmitter {
       this._guard('마감 감시', () => this._checkDeadline());
       this._armWatchdog();
     }, this.watchdogMs);
+  }
+
+  /**
+   * 일반 문제의 정답 공개(reveal) 뒤 순위표로 넘기는 타이머를 건다. 꺼져 있거나 미니게임이면 아무것도 하지 않는다.
+   * 전환 타이머(_timer)에 실으므로 진행자의 다음 단계·게임 종료·새 게임·프로세스 종료 때 함께 취소된다.
+   * 실패해도 진행자 버튼으로 넘길 수 있으므로 감시 타이머는 걸지 않는다.
+   */
+  _armRevealAuto() {
+    if (this.revealAutoMs <= 0 || this.phase !== 'reveal' || this.kind !== 'quiz') return;
+    const index = this.questionIndex;
+    this._schedule('reveal -> leaderboard', () => {
+      this.revealAutoAt = null;
+      if (this.phase !== 'reveal' || this.questionIndex !== index) return;
+      this.phase = 'leaderboard';
+      this._changed();
+    }, this.revealAutoMs);
+    this.revealAutoAt = this.now() + this.revealAutoMs;
   }
 
   _checkDeadline() {
@@ -199,14 +221,24 @@ class Game extends EventEmitter {
     return { ok: true, code: this.code };
   }
 
-  next() {
+  /**
+   * 다음 단계로 넘긴다.
+   * from(진행자가 보고 누른 단계)·questionIndex는 선택이다. 값이 왔는데 지금 단계·문항과 다르면
+   * 넘기지 않고 { ok: true, phase, stale: true }를 돌려준다(자동 전환과 버튼이 겹쳐 순위표를 건너뛰는 것을 막는다).
+   */
+  next({ from, questionIndex } = {}) {
+    if (this.phase === 'idle') return { ok: false, error: 'NO_GAME' };
+    if ((from !== undefined && from !== this.phase)
+      || (questionIndex !== undefined && questionIndex !== this.questionIndex)) {
+      return { ok: true, phase: this.phase, stale: true };
+    }
     switch (this.phase) {
-      case 'idle':
-        return { ok: false, error: 'NO_GAME' };
       case 'lobby':
         this._startIntro(0);
         break;
       case 'reveal':
+        // 자동 전환을 기다리지 않고 바로 넘긴다. 걸려 있던 타이머는 지운다.
+        this._cancelTimer();
         this.phase = 'leaderboard';
         this._changed();
         break;
@@ -503,6 +535,7 @@ class Game extends EventEmitter {
     this.lastMini = null;
     this.round = null;
     this.phase = 'reveal';
+    this._armRevealAuto();
     this._changed();
   }
 
@@ -781,6 +814,8 @@ class Game extends EventEmitter {
         state.question = publicQuestion(this.question);
         state.correctChoiceId = this.question.answerChoiceId;
         state.counts = { ...this.lastCounts };
+        // 자동 전환 타이머가 걸려 있을 때만 남은 시간을 넣는다(꺼져 있거나 미니게임이면 필드 자체가 없다).
+        if (this.revealAutoAt != null) state.autoNextMs = Math.max(0, this.revealAutoAt - this.now());
         if (player) {
           const l = this._lastOf(player);
           Object.assign(state.me, {
@@ -923,6 +958,8 @@ class Game extends EventEmitter {
         this.tokens.set(player.token, player.playerId);
       }
       this.joinSeq = Math.max(Number(snapshot.joinSeq) || 0, ...[...this.players.values()].map((p) => p.joinOrder), 0);
+      // 자동 전환 시각은 저장하지 않는다. 일반 문제의 reveal에서 복구되면 전체 길이로 다시 건다.
+      this._armRevealAuto();
       return true;
     } catch (err) {
       this.log.error('[game] 스냅샷 복구 실패:', err.message);

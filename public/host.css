@@ -468,3 +468,104 @@ html:has(.page-host) { font-size: min(1.0417vw, 1.852vh); }
 .stage.static .chant span,
 .stage.static .house-hand,
 .stage.static .rps-stats { animation: none; }
+
+/* ---------- 게임 메뉴 (진행 중 종료 · 새 게임) ---------- */
+.menu-wrap { position: relative; }
+.game-menu {
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  right: 0;
+  z-index: 35; /* 참가자 관리 서랍(30)보다 위, 색종이(40)·확인 창(45)보다 아래 */
+  display: grid;
+  gap: 0.5rem;
+  min-width: 13rem;
+  padding: 0.7rem;
+  background: rgba(12, 13, 36, 0.97);
+  box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.5);
+  animation: rise 0.15s ease-out;
+}
+.game-menu[hidden] { display: none; }
+.game-menu .btn { font-size: 1rem; text-align: left; white-space: nowrap; }
+/* 확인 창이 떠 있는 동안 화면이 다시 그려져도 등장 효과를 되풀이하지 않는다. */
+.confirm.again { animation: none; }
+
+/* ---------- 순위표 연출 ---------- */
+/* 행 높이를 모두 같게 둔다(상위 3행만 테두리가 있으면 자리 간격이 어긋난다). */
+.board ol { position: relative; }
+.board li { border: 1px solid transparent; }
+.board li.top { border-color: rgba(242, 195, 91, 0.6); }
+
+/* 연출 중: 직전 순서로 옅게 나타난다. 자리 이동은 JS 가 transform 을 넣고 여기서 전환만 건다. */
+.board ol.live li { animation: board-in 0.3s ease-out backwards; }
+@keyframes board-in { from { opacity: 0; } }
+.board ol.moving li {
+  transition:
+    transform 1s cubic-bezier(0.45, 0, 0.15, 1),
+    opacity 0.5s ease,
+    scale 0.3s ease,
+    background-color 0.4s ease,
+    border-color 0.4s ease,
+    box-shadow 0.3s ease;
+}
+.board ol.done li { animation: none; }
+/* 화면 밖으로 밀려나는 행: 목록 위에 겹쳐 두어 목록 높이를 늘리지 않는다. */
+.board li.ghost { position: absolute; inset: 0 0 auto 0; }
+.board li.out { opacity: 0; }
+/* 올라가는 행은 앞으로 나오고(불투명 바탕), 내려가는 행은 뒤로 물러난다. */
+.board li.rise {
+  z-index: 2;
+  scale: 1.03;
+  background-color: #23425a;
+  border-color: rgba(143, 224, 187, 0.8);
+  box-shadow: 0 0.6rem 1.8rem rgba(0, 0, 0, 0.5), 0 0 1.6rem rgba(143, 224, 187, 0.3);
+}
+.board li.rise.top { background-color: #4d4532; border-color: var(--gold); }
+.board li.fall:not(.out) { opacity: 0.6; }
+.board .g.hide { visibility: hidden; }
+.board .rest.wait { visibility: hidden; }
+.board .r.pop, .board .d.pop, .board .g.pop { animation: board-pop 0.35s cubic-bezier(0.2, 1.6, 0.4, 1); }
+@keyframes board-pop { from { scale: 0.3; opacity: 0; } }
+/* 1위가 바뀌었을 때만 새 1위를 한 번 강조한다. */
+.board ol.live li.crown { animation: board-crown 0.7s ease-out; }
+@keyframes board-crown {
+  0% { box-shadow: 0 0 0 rgba(242, 195, 91, 0); scale: 1; }
+  35% { box-shadow: 0 0 3rem rgba(242, 195, 91, 0.85); scale: 1.035; }
+  100% { box-shadow: 0 0 0 rgba(242, 195, 91, 0); scale: 1; }
+}
+.board ol.done li.crown { animation: none; }
+
+/* ---------- 순위표: 상위 5명 ---------- */
+/* 행이 5개뿐이라 행·글자를 키워 큰 화면을 채운다. 행 높이는 모두 같다(자리 이동 계산이 행 간격을 잰다). */
+.board { justify-content: center; gap: 1.6rem; }
+.board h1 { font-size: 3rem; }
+.board ol { width: min(84rem, 100%); gap: 0.9rem; }
+.board li {
+  /* 닉네임 칸은 최대 길이(12자)가 잘리지 않을 만큼 넓게 둔다 */
+  grid-template-columns: 6rem 5.5rem minmax(0, 1fr) 8rem 10.5rem;
+  gap: 1.4rem;
+  padding: 1.25rem 2.2rem;
+  border-radius: 1.3rem;
+  font-size: 2.7rem;
+  line-height: 1.25;
+}
+.board .d { font-size: 1.7rem; }
+.board .g { font-size: 1.9rem; }
+.board .rest { font-size: 1.5rem; }
+
+/* ---------- 정답 공개: 순위표 자동 전환 안내 ---------- */
+.host-bottom .auto-note {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 9.5rem;
+  color: var(--cream, #fff6e0);
+  font-size: 1.15rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.auto-bar { display: block; height: 0.3rem; border-radius: 999px; background: rgba(255, 246, 224, 0.14); overflow: hidden; }
+.auto-bar i { display: block; height: 100%; background: var(--gold); transform-origin: left center; }
+/* 동작 줄이기: 줄어드는 막대 없이 숫자만 */
+@media (prefers-reduced-motion: reduce) {
+  .auto-bar { display: none; }
+}

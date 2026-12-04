@@ -14,6 +14,7 @@ const { createAdminRouter, HttpError } = require('./admin');
 const { Game } = require('./game');
 const { attachSockets } = require('./sockets');
 const { isValidImageId } = require('./store');
+const { computeBuildVersion, NO_VERSION } = require('./version');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 
@@ -54,6 +55,25 @@ function matchesEtag(header, etag) {
   return header.split(',').some((part) => part.trim().replace(/^W\//, '') === etag);
 }
 
+const REVEAL_AUTO_DEFAULT_MS = 2000;
+const REVEAL_AUTO_MIN_MS = 500;
+const REVEAL_AUTO_MAX_MS = 30000;
+
+/**
+ * 일반 문제의 정답 공개 뒤 순위표로 자동으로 넘어가기까지의 시간(ms).
+ * createApp 옵션 > 환경 변수 REVEAL_AUTO_MS > 기본 2000. 0이면 끔, 그 밖에는 500~30000의 정수만 받는다.
+ * 허용 범위 밖이면 기본값을 쓰고 경고를 남긴다.
+ */
+function resolveRevealAutoMs(option, env, log = console) {
+  const fromOption = option !== undefined && option !== null;
+  const raw = fromOption ? option : env.REVEAL_AUTO_MS;
+  if (raw === undefined || raw === null || String(raw).trim() === '') return REVEAL_AUTO_DEFAULT_MS;
+  const value = typeof raw === 'number' ? raw : (/^\d+$/.test(String(raw).trim()) ? Number(String(raw).trim()) : NaN);
+  if (Number.isInteger(value) && (value === 0 || (value >= REVEAL_AUTO_MIN_MS && value <= REVEAL_AUTO_MAX_MS))) return value;
+  log.warn(`[game] ${fromOption ? 'revealAutoMs 옵션' : 'REVEAL_AUTO_MS'} 값(${JSON.stringify(raw)})이 허용 범위(0 또는 ${REVEAL_AUTO_MIN_MS}~${REVEAL_AUTO_MAX_MS}의 정수)가 아니어서 기본값 ${REVEAL_AUTO_DEFAULT_MS}ms를 씁니다.`);
+  return REVEAL_AUTO_DEFAULT_MS;
+}
+
 function normalizeOrigin(value) {
   if (!value) return null;
   try {
@@ -70,18 +90,26 @@ function normalizeOrigin(value) {
  *   store      Store 구현(이미 init된 것)
  *   env        환경 변수 객체(기본 process.env)
  *   introMs    준비 카운트다운 길이. 테스트에서만 줄인다.
+ *   revealAutoMs  정답 공개 뒤 순위표 자동 전환 시간(ms). 없으면 env REVEAL_AUTO_MS, 그것도 없으면 2000. 0이면 끔.
  *   publicDir  정적 파일 디렉터리(기본 ../public). 없어도 서버는 뜬다.
  */
-function createApp({ store, env = process.env, introMs, publicDir = PUBLIC_DIR, log = console } = {}) {
+function createApp({ store, env = process.env, introMs, revealAutoMs, publicDir = PUBLIC_DIR, log = console } = {}) {
   if (!store) throw new Error('store가 필요합니다');
   const { production, password, secret } = resolveSecrets(env, log);
   const publicOrigin = normalizeOrigin(env.PUBLIC_ORIGIN);
 
   const auth = createAuth({ password, secret, production });
-  const game = new Game({ store, introMs, log });
+  const game = new Game({ store, introMs, revealAutoMs: resolveRevealAutoMs(revealAutoMs, env, log), log });
   // CSP=off 로만 끌 수 있다(같은 출처 wss가 막히는 브라우저가 있을 때의 비상용).
   const cspEnabled = String(env.CSP || '').trim().toLowerCase() !== 'off';
   if (!cspEnabled) log.warn('[http] CSP=off: Content-Security-Policy 헤더를 보내지 않습니다.');
+  // 화면 버전(public/ 내용 해시). 읽다가 실패해도 서버는 뜬다(이때는 자동 새로고침만 동작하지 않는다).
+  let buildVersion = NO_VERSION;
+  try {
+    buildVersion = computeBuildVersion(publicDir);
+  } catch (err) {
+    log.warn(`[http] 화면 버전을 계산하지 못했습니다(/version은 '${NO_VERSION}'): ${err.message}`);
+  }
 
   const app = express();
   app.disable('x-powered-by');
@@ -96,6 +124,12 @@ function createApp({ store, env = process.env, introMs, publicDir = PUBLIC_DIR, 
   });
 
   app.get('/healthz', (req, res) => res.type('text/plain').send('ok'));
+
+  // 열려 있는 화면이 배포로 화면 코드가 바뀌었는지 확인하는 용도. 값은 기동할 때 정해져 실행 중에는 바뀌지 않는다.
+  app.get('/version', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json({ version: buildVersion });
+  });
 
   app.get('/img/:id', async (req, res) => {
     const image = isValidImageId(req.params.id) ? await store.getImage(req.params.id) : null;
@@ -180,4 +214,4 @@ function createApp({ store, env = process.env, introMs, publicDir = PUBLIC_DIR, 
   return { app, httpServer, io, game, auth, start, close };
 }
 
-module.exports = { createApp, resolveSecrets, CONTENT_SECURITY_POLICY };
+module.exports = { createApp, resolveSecrets, resolveRevealAutoMs, CONTENT_SECURITY_POLICY };

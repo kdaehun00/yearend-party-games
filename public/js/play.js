@@ -7,6 +7,7 @@ import {
   kindOf, itemNo, recordText, errorText, signedText, createStopClock, runStopwatch, digitPainter, HIDDEN_DIGITS,
   hideAfterOf, targetOf, secText, HANDS, HAND_ORDER, handOf, betOptionsOf, minStakeOf, betLabel, stakePreview,
 } from './mini.js';
+import { gapInfo, andParticle } from './board.js';
 
 const app = $('#app');
 const STORE_KEY = 'yp.player';
@@ -751,17 +752,24 @@ const VIEWS = {
       h('p', { class: 'sub', text: m.rank ? `현재 ${m.rank}위 · 총 ${fmt(m.score ?? 0)}점` : `총 ${fmt(m.score ?? 0)}점` }));
   },
 
-  leaderboard(s) {
+  leaderboard(s, fresh) {
     const myId = s.me?.playerId ?? me?.playerId;
     const ranking = Array.isArray(s.ranking) ? s.ranking.filter(Boolean) : [];
     const mine = ranking.find((r) => r.playerId === myId);
     const rank = s.me?.rank ?? mine?.rank;
-    const delta = mine?.rankDelta || 0;
+    const delta = Math.trunc(Number(mine?.rankDelta)) || 0;
+    const hero = h('div', { class: 'hero-num', text: rank ? `${rank}위` : '-' });
+    // 순위가 바뀌었으면 큰 숫자가 직전 순위에서 현재 순위로 넘어간다(단계가 바뀐 첫 그리기에만).
+    const prevRank = Number(rank) + delta;
+    if (fresh && rank && delta !== 0 && prevRank >= 1 && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      stopTimer = rollRank(hero, prevRank, Number(rank));
+    }
     return [
       h('div', { class: 'center tight' },
         h('span', { class: 'pill', text: `${qNo(s)} 결과` }),
-        h('div', { class: 'hero-num', text: rank ? `${rank}위` : '-' }),
+        hero,
         h('p', { class: 'sub', text: delta > 0 ? `${delta}계단 올랐어요` : delta < 0 ? `${-delta}계단 내려갔어요` : `총 ${s.playerCount}명 중` })),
+      gapLine(gapInfo(ranking, myId)),
       rankList(ranking.slice(0, 5), myId),
     ];
   },
@@ -793,6 +801,46 @@ const VIEWS = {
     ];
   },
 };
+
+/**
+ * 순위 숫자를 직전 순위로 잠깐 보여 준 뒤 현재 순위까지 넘긴다(약 1.2초).
+ * 돌려주는 함수는 연출을 끊는다(화면을 다시 그릴 때 stop() 이 부르고, 새 화면은 현재 순위를 바로 그린다).
+ */
+function rollRank(node, from, to) {
+  const HOLD_MS = 350;
+  const ROLL_MS = 500;
+  node.textContent = `${from}위`;
+  node.classList.add('was');
+  const t0 = performance.now();
+  let raf = 0;
+  const frame = (now) => {
+    const t = Math.min(1, Math.max(0, (now - t0 - HOLD_MS) / ROLL_MS));
+    node.textContent = `${Math.round(from + (to - from) * (1 - (1 - t) ** 3))}위`;
+    if (t < 1) {
+      raf = requestAnimationFrame(frame);
+      return;
+    }
+    node.classList.remove('was');
+    node.classList.add('landed');
+  };
+  raf = requestAnimationFrame(frame);
+  return () => cancelAnimationFrame(raf);
+}
+
+/**
+ * 순위 화면의 "앞사람과의 차이" 한 줄. 1위는 2위와의 차이를 보여 준다. 혼자면 줄이 없다.
+ * 닉네임만 말줄임하고 앞뒤 글자(순위, 점수 차)는 줄이지 않는다.
+ */
+function gapLine(info) {
+  if (!info) return null;
+  const { other, gap, leading } = info;
+  const and = andParticle(other.nickname);
+  const tail = gap <= 0 ? `${and} 동점` : leading ? `${and} ${fmt(gap)}점 차로 선두` : ` · ${fmt(gap)}점 차`;
+  return h('p', { class: `gap-line${leading ? ' lead' : ''}` },
+    h('span', { text: `${!leading && gap > 0 ? '바로 앞 ' : ''}${other.rank}위 ` }),
+    h('b', { class: 'n', text: other.nickname }),
+    h('span', { text: tail }));
+}
 
 function rankList(rows, myId, myNick) {
   return h('ol', { class: 'rank-list' }, rows.map((r) => h('li', {

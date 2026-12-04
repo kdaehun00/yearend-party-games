@@ -1738,3 +1738,609 @@ test('미니게임이 섞인 게임 완주: 일반 문제 -> 멈추기 -> 가위
   assert.equal(game.phase, 'final');
   assert.deepEqual(game.stateFor(host).ranking.map((r) => [r.nickname, r.score]), [['영희', 1500], ['철수', 0]]);
 });
+
+// ------------------------------------------------------------------ 진행 중 종료·새 게임 (DEV-010)
+
+/** 참가자 2명(가·나)이 있는 게임을 주어진 단계까지 진행한다. open 단계는 가만 제출한 상태다. */
+const MID_STAGES = {
+  intro: {
+    // 두 번째 항목의 intro(점수가 쌓여 있고 직전 스냅샷은 순위표)
+    items: () => sampleQuiz(2).questions,
+    advance(ctx, a, b) {
+      openNext(ctx);
+      ctx.game.answer(a.playerId, { questionIndex: 0, choiceId: 'q0a' });
+      ctx.game.answer(b.playerId, { questionIndex: 0, choiceId: 'q0b' });
+      ctx.game.next();
+      assert.deepEqual(ctx.game.next(), { ok: true, phase: 'intro' });
+    },
+    phase: 'intro',
+    timers: 2,
+  },
+  'open(quiz)': {
+    items: () => sampleQuiz(2).questions,
+    advance(ctx, a) {
+      openNext(ctx);
+      ctx.clock.advance(1500);
+      assert.deepEqual(ctx.game.answer(a.playerId, { questionIndex: 0, choiceId: 'q0a' }), { ok: true });
+    },
+    phase: 'open',
+    timers: 2,
+  },
+  'open(stop)': {
+    items: () => [stopItem('s', 7770), ...sampleQuiz(1).questions],
+    advance(ctx, a) {
+      openNext(ctx);
+      ctx.clock.advance(7000);
+      assert.deepEqual(ctx.game.submitStop(a.playerId, { questionIndex: 0, elapsedMs: 7000 }), { ok: true });
+    },
+    phase: 'open',
+    timers: 2,
+  },
+  'open(rps)': {
+    items: () => [rpsItem('r'), ...sampleQuiz(1).questions],
+    advance(ctx, a) {
+      openNext(ctx);
+      ctx.clock.advance(1500);
+      assert.deepEqual(ctx.game.submitRps(a.playerId, { questionIndex: 0, hand: 'rock', betPct: 0 }), { ok: true });
+    },
+    phase: 'open',
+    timers: 2,
+  },
+  reveal: {
+    items: () => sampleQuiz(2).questions,
+    advance(ctx, a, b) {
+      openNext(ctx);
+      ctx.game.answer(a.playerId, { questionIndex: 0, choiceId: 'q0a' });
+      ctx.game.answer(b.playerId, { questionIndex: 0, choiceId: 'q0b' });
+    },
+    phase: 'reveal',
+    timers: 0,
+  },
+  leaderboard: {
+    items: () => [stopItem('s', 3000), ...sampleQuiz(1).questions],
+    advance(ctx, a, b) {
+      openNext(ctx);
+      ctx.clock.advance(3000);
+      ctx.game.submitStop(a.playerId, { questionIndex: 0, elapsedMs: 3000 });
+      ctx.game.submitStop(b.playerId, { questionIndex: 0, elapsedMs: 3000 });
+      ctx.game.next();
+    },
+    phase: 'leaderboard',
+    timers: 0,
+  },
+  podium: {
+    items: () => sampleQuiz(1).questions,
+    advance(ctx, a, b) {
+      openNext(ctx);
+      ctx.game.answer(a.playerId, { questionIndex: 0, choiceId: 'q0a' });
+      ctx.game.answer(b.playerId, { questionIndex: 0, choiceId: 'q0b' });
+      ctx.game.next();
+      ctx.game.next();
+      ctx.game.next();
+    },
+    phase: 'podium',
+    timers: 0,
+  },
+};
+
+function midGame(stage) {
+  const spec = MID_STAGES[stage];
+  const ctx = miniSetup(spec.items());
+  const a = join(ctx.game, '가');
+  const b = join(ctx.game, '나');
+  spec.advance(ctx, a, b);
+  assert.equal(ctx.game.phase, spec.phase, stage);
+  assert.equal(ctx.clock.timers.length, spec.timers, `${stage}: 종료 전 타이머 수`);
+  return { ...ctx, a, b, oldCode: ctx.game.code, oldIndex: ctx.game.questionIndex };
+}
+
+/** 옛 참가자 id로 보내는 제출은 종류와 무관하게 전부 NOT_JOINED여야 한다. */
+function assertOldSubmissionsRejected(game, playerIds, index, label) {
+  const NOT_JOINED = { ok: false, error: 'NOT_JOINED' };
+  for (const id of playerIds) {
+    for (const questionIndex of [index, 0, -1]) {
+      assert.deepEqual(game.answer(id, { questionIndex, choiceId: 'q0a' }), NOT_JOINED, `${label}: answer`);
+      assert.deepEqual(game.submitStop(id, { questionIndex, elapsedMs: 7770 }), NOT_JOINED, `${label}: submitStop`);
+      assert.deepEqual(game.submitRps(id, { questionIndex, hand: 'rock', betPct: 100 }), NOT_JOINED, `${label}: submitRps`);
+    }
+  }
+}
+
+test('진행 중 게임 종료: intro·open(문제/멈추기/가위바위보)·reveal·leaderboard·podium 어디서든 idle, 타이머 0개, 스냅샷 삭제, 이후 제출 거부', async () => {
+  for (const stage of Object.keys(MID_STAGES)) {
+    const ctx = midGame(stage);
+    const { game, clock, events, store, a, b } = ctx;
+    await game.flush();
+    assert.notEqual(await store.loadSnapshot(), null, `${stage}: 종료 전에는 스냅샷이 있다`);
+    events.length = 0;
+
+    assert.deepEqual(game.end(), { ok: true }, stage);
+    assert.equal(game.phase, 'idle', stage);
+    assert.equal(game.round, null, `${stage}: 제출이 남지 않는다`);
+    assert.equal(game.players.size, 0, stage);
+    assert.equal(clock.timers.length, 0, `${stage}: 전환·감시 타이머가 남지 않는다`);
+    assert.deepEqual(events.map((e) => e.name), ['reset', 'broadcast', 'players'], stage);
+
+    // 진행자·옛 참가자·미입장 소켓 모두 idle. 참가자 쪽은 공통 필드만.
+    assert.deepEqual(game.stateFor(host), {
+      phase: 'idle', questionIndex: -1, questionCount: 0, playerCount: 0, title: '', code: null, joinUrl: null,
+    }, stage);
+    for (const view of [asPlayer(a.playerId), asPlayer(b.playerId), { role: 'player', playerId: null }]) {
+      assert.deepEqual(game.stateFor(view), { phase: 'idle', questionIndex: -1, questionCount: 0, playerCount: 0, title: '' }, stage);
+    }
+    assert.deepEqual(game.playerList(), [], stage);
+    assert.deepEqual(game.progress(), { answered: 0, total: 0 }, stage);
+
+    assertOldSubmissionsRejected(game, [a.playerId, b.playerId], ctx.oldIndex, stage);
+    // 옛 코드·옛 토큰으로는 돌아올 수 없다.
+    assert.deepEqual(game.join({ code: ctx.oldCode, nickname: '가', playerToken: a.playerToken }), { ok: false, error: 'NO_GAME' }, stage);
+    assert.deepEqual(game.next(), { ok: false, error: 'NO_GAME' }, stage);
+    assert.deepEqual(game.kick(a.playerId), { ok: false, error: 'NOT_FOUND' }, stage);
+
+    await game.flush();
+    assert.equal(await store.loadSnapshot(), null, `${stage}: 스냅샷이 지워진다`);
+
+    // 남은 제한 시간·감시 주기가 지나도 아무 일도 일어나지 않는다.
+    events.length = 0;
+    clock.advance(120000);
+    assert.equal(game.phase, 'idle', stage);
+    assert.deepEqual(events, [], `${stage}: 종료 뒤 뒤늦은 전환·전송이 없다`);
+    assert.equal(clock.timers.length, 0, stage);
+    await game.flush();
+    assert.equal(await store.loadSnapshot(), null, stage);
+    // 재시작해도 끝난 게임이 되살아나지 않는다.
+    const restarted = new Game({ store, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer });
+    assert.equal(await restarted.restoreFromStore(), false, stage);
+    assert.equal(restarted.phase, 'idle', stage);
+
+    // 한 번 더 종료해도 그대로다.
+    assert.deepEqual(game.end(), { ok: true }, stage);
+    assert.equal(game.phase, 'idle', stage);
+  }
+});
+
+test('진행 중 새 게임 만들기: 어느 단계에서든 새 코드의 빈 대기실, 타이머 0개, 새 lobby 스냅샷, 옛 참가자 제출 거부', async () => {
+  for (const stage of Object.keys(MID_STAGES)) {
+    const ctx = midGame(stage);
+    const { game, clock, events, store, a, b } = ctx;
+    await game.flush();
+    events.length = 0;
+    const quiz = sampleQuiz(3, 10);
+
+    const created = game.create(quiz);
+    assert.equal(created.ok, true, stage);
+    assert.match(created.code, /^\d{4}$/, stage);
+    assert.notEqual(created.code, ctx.oldCode, `${stage}: 코드가 바뀐다`);
+    assert.equal(game.phase, 'lobby', stage);
+    assert.equal(game.round, null, `${stage}: 제출이 남지 않는다`);
+    assert.equal(game.players.size, 0, stage);
+    assert.equal(clock.timers.length, 0, `${stage}: 전환·감시 타이머가 남지 않는다`);
+    assert.equal(events[0].name, 'reset', `${stage}: 소켓-참가자 연결을 먼저 끊는다`);
+    assert.ok(events.some((e) => e.name === 'broadcast'), stage);
+
+    const h = game.stateFor(host);
+    assert.deepEqual(h, {
+      phase: 'lobby', questionIndex: -1, questionCount: 3, playerCount: 0, title: '테스트 퀴즈',
+      code: created.code, joinUrl: `https://example.test/?code=${created.code}`,
+    }, stage);
+    // 옛 참가자는 새 게임의 참가자가 아니다(me 없이 공통 필드만).
+    for (const view of [asPlayer(a.playerId), asPlayer(b.playerId), { role: 'player', playerId: null }]) {
+      assert.deepEqual(game.stateFor(view), { phase: 'lobby', questionIndex: -1, questionCount: 3, playerCount: 0, title: '테스트 퀴즈' }, stage);
+    }
+    assertOldSubmissionsRejected(game, [a.playerId, b.playerId], ctx.oldIndex, stage);
+    assert.deepEqual(game.join({ code: ctx.oldCode, nickname: '가', playerToken: a.playerToken }), { ok: false, error: 'BAD_CODE' }, stage);
+
+    await game.flush();
+    const saved = await store.loadSnapshot();
+    assert.deepEqual(
+      [saved.phase, saved.code, saved.questionIndex, saved.podiumStep, saved.joinSeq, saved.players, saved.lastCounts, saved.lastMini, saved.kickedTokens, saved.kickedNames],
+      ['lobby', created.code, -1, 0, 0, [], null, null, [], []],
+      `${stage}: 스냅샷은 새 게임의 대기실`,
+    );
+    assert.equal(saved.quiz.questions.length, 3, stage);
+
+    // 옛 게임의 남은 제한 시간이 지나도 새 게임은 대기실 그대로다.
+    events.length = 0;
+    clock.advance(120000);
+    assert.equal(game.phase, 'lobby', stage);
+    assert.deepEqual(events, [], `${stage}: 옛 게임의 뒤늦은 전환·전송이 없다`);
+    assert.equal(clock.timers.length, 0, stage);
+
+    // 옛 토큰을 들고 새 코드로 들어오면 0점의 새 참가자다(점수·제출이 넘어오지 않는다).
+    const again = game.join({ code: created.code, nickname: '가', playerToken: a.playerToken });
+    assert.equal(again.ok, true, stage);
+    assert.equal(again.resumed, false, stage);
+    assert.notEqual(again.playerId, a.playerId, stage);
+    assert.deepEqual(game.stateFor(asPlayer(again.playerId)).me, { playerId: again.playerId, nickname: '가', score: 0 }, stage);
+    assert.deepEqual(game.answer(again.playerId, { questionIndex: 0, choiceId: 'q0a' }), { ok: false, error: 'NOT_OPEN' }, stage);
+    assertOldSubmissionsRejected(game, [a.playerId, b.playerId], ctx.oldIndex, stage);
+
+    // 새 게임은 처음부터 정상 진행된다.
+    assert.deepEqual(game.next(), { ok: true, phase: 'intro' }, stage);
+    assert.equal(game.questionIndex, 0, stage);
+    clock.advance(3000);
+    assert.equal(game.phase, 'open', stage);
+    assert.equal(clock.timers.length, 2, stage);
+    assert.deepEqual(game.progress(), { answered: 0, total: 1 }, stage);
+    assert.deepEqual(game.answer(again.playerId, { questionIndex: 0, choiceId: 'q0a' }), { ok: true }, stage);
+    assert.equal(game.phase, 'reveal', stage);
+    assert.equal(game.stateFor(asPlayer(again.playerId)).me.score, game.stateFor(asPlayer(again.playerId)).me.gained, stage);
+    game.stop();
+  }
+});
+
+// ------------------------------------------------------------------ 정답 공개 뒤 자동 순위표 전환
+
+/** revealAutoMs를 켠 게임. items를 주면 그 항목들로, 아니면 일반 문제 questions개로 만든다. */
+function autoSetup(options = {}) {
+  const { questions = 2, items, store = createMemoryStore() } = options;
+  // undefined를 그대로 넘겨 보는 테스트가 있어 키가 있는지로 판단한다.
+  const revealAutoMs = 'revealAutoMs' in options ? options.revealAutoMs : 2000;
+  const clock = new FakeClock();
+  const game = new Game({
+    store, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, revealAutoMs,
+    randomInt: () => 0,
+  });
+  const events = [];
+  for (const name of ['broadcast', 'players', 'progress', 'kicked', 'reset']) {
+    game.on(name, (payload) => events.push({ name, payload }));
+  }
+  const quiz = items ? { title: '자동 전환', questions: items } : sampleQuiz(questions, 10);
+  assert.equal(game.create(quiz).ok, true);
+  return { clock, game, events, quiz, store };
+}
+
+const broadcasts = (ctx) => ctx.events.filter((e) => e.name === 'broadcast').length;
+
+test('자동 전환: 일반 문제 reveal 뒤 설정 시간에 leaderboard로 넘어가고, leaderboard에서는 진행자 입력 없이는 넘어가지 않는다', () => {
+  const ctx = autoSetup({ revealAutoMs: 2000, questions: 2 });
+  const { game, clock } = ctx;
+  const a = join(game, '철수');
+  const b = join(game, '영희');
+  openNext(ctx);
+  game.answer(a.playerId, { questionIndex: 0, choiceId: 'q0a' });
+  game.answer(b.playerId, { questionIndex: 0, choiceId: 'q0b' });
+  assert.equal(game.phase, 'reveal');
+  assert.equal(clock.timers.length, 1, '자동 전환 타이머 하나만 걸려 있다');
+
+  // autoNextMs: 진행자·참가자 공통, 매번 현재 시각으로 계산
+  assert.equal(game.stateFor(host).autoNextMs, 2000);
+  assert.equal(game.stateFor(asPlayer(a.playerId)).autoNextMs, 2000);
+  clock.advance(700);
+  assert.equal(game.stateFor(host).autoNextMs, 1300);
+  assert.equal(game.stateFor(asPlayer(b.playerId)).autoNextMs, 1300);
+  clock.advance(1299);
+  assert.equal(game.phase, 'reveal');
+  assert.equal(game.stateFor(host).autoNextMs, 1);
+
+  const before = broadcasts(ctx);
+  clock.advance(1);
+  assert.equal(game.phase, 'leaderboard');
+  assert.equal(game.questionIndex, 0);
+  assert.equal(broadcasts(ctx), before + 1, '전환 때 state를 한 번 다시 보낸다');
+  assert.equal(clock.timers.length, 0);
+  assert.equal('autoNextMs' in game.stateFor(host), false);
+
+  // 순위표에서는 아무리 기다려도 그대로다.
+  clock.advance(10 * 60 * 1000);
+  assert.equal(game.phase, 'leaderboard');
+  assert.equal(game.questionIndex, 0);
+  assert.equal(broadcasts(ctx), before + 1);
+
+  // 마지막 문제도 같다: reveal -> 자동 -> leaderboard -> 버튼으로 podium
+  assert.deepEqual(game.next({ from: 'leaderboard', questionIndex: 0 }), { ok: true, phase: 'intro' });
+  clock.advance(3000);
+  game.answer(a.playerId, { questionIndex: 1, choiceId: 'q1a' });
+  game.answer(b.playerId, { questionIndex: 1, choiceId: 'q1a' });
+  assert.equal(game.phase, 'reveal');
+  clock.advance(2000);
+  assert.equal(game.phase, 'leaderboard');
+  assert.equal(game.questionIndex, 1);
+  clock.advance(60 * 1000);
+  assert.equal(game.phase, 'leaderboard');
+  assert.deepEqual(game.next({ from: 'leaderboard', questionIndex: 1 }), { ok: true, phase: 'podium' });
+  clock.advance(60 * 1000);
+  assert.equal(game.phase, 'podium');
+  assert.equal(clock.timers.length, 0);
+});
+
+test('자동 전환: 시간 초과로 reveal이 된 경우에도 걸리고, 그 전에 진행자가 누르면 즉시 넘어가며 남은 타이머가 발화하지 않는다', () => {
+  const ctx = autoSetup({ revealAutoMs: 3000, questions: 2 });
+  const { game, clock } = ctx;
+  join(game, '철수');
+  openNext(ctx);
+  clock.advance(10000); // 아무도 답하지 않고 시간 종료
+  assert.equal(game.phase, 'reveal');
+  assert.equal(game.stateFor(host).autoNextMs, 3000);
+  clock.advance(1000);
+
+  assert.deepEqual(game.next({ from: 'reveal', questionIndex: 0 }), { ok: true, phase: 'leaderboard' });
+  assert.equal(clock.timers.length, 0, '자동 전환 타이머가 지워졌다');
+  assert.equal(game.revealAutoAt, null);
+  const before = broadcasts(ctx);
+  clock.advance(60 * 1000);
+  assert.equal(game.phase, 'leaderboard');
+  assert.equal(game.questionIndex, 0);
+  assert.equal(broadcasts(ctx), before);
+
+  // 다음 문제의 intro·open에서 옛 타이머가 끼어들지 않고, 새 reveal에는 새로 걸린다.
+  openNext(ctx);
+  assert.equal(game.questionIndex, 1);
+  assert.equal('autoNextMs' in game.stateFor(host), false);
+  clock.advance(9999);
+  assert.equal(game.phase, 'open');
+  clock.advance(1);
+  assert.equal(game.phase, 'reveal');
+  assert.equal(game.stateFor(host).autoNextMs, 3000);
+  clock.advance(3000);
+  assert.equal(game.phase, 'leaderboard');
+});
+
+test('자동 전환: host:next의 from·questionIndex가 지금 단계·문항과 다르면 넘기지 않고 stale을 돌려준다', () => {
+  const ctx = autoSetup({ revealAutoMs: 2000, questions: 3 });
+  const { game, clock } = ctx;
+  const a = join(game, '철수');
+
+  // 값이 맞으면 평소대로, 틀리면 그대로
+  assert.deepEqual(game.next({ from: 'reveal', questionIndex: -1 }), { ok: true, phase: 'lobby', stale: true });
+  assert.deepEqual(game.next({ from: 'lobby', questionIndex: 0 }), { ok: true, phase: 'lobby', stale: true });
+  assert.deepEqual(game.next({ from: 'lobby', questionIndex: -1 }), { ok: true, phase: 'intro' });
+  clock.advance(3000);
+  game.answer(a.playerId, { questionIndex: 0, choiceId: 'q0a' });
+  assert.equal(game.phase, 'reveal');
+
+  // 자동 전환 직후에 도착한 "reveal에서 누른" 클릭: 순위표를 건너뛰지 않는다.
+  clock.advance(2000);
+  assert.equal(game.phase, 'leaderboard');
+  const before = broadcasts(ctx);
+  for (let i = 0; i < 5; i++) {
+    assert.deepEqual(game.next({ from: 'reveal', questionIndex: 0 }), { ok: true, phase: 'leaderboard', stale: true });
+  }
+  assert.equal(game.phase, 'leaderboard');
+  assert.equal(game.questionIndex, 0);
+  assert.equal(broadcasts(ctx), before, '무시한 클릭은 state를 다시 보내지 않는다');
+  assert.equal(clock.timers.length, 0);
+
+  // from만, questionIndex만 와도 각각 검사한다.
+  assert.deepEqual(game.next({ from: 'reveal' }), { ok: true, phase: 'leaderboard', stale: true });
+  assert.deepEqual(game.next({ questionIndex: 1 }), { ok: true, phase: 'leaderboard', stale: true });
+  assert.equal(game.questionIndex, 0);
+
+  // 지난 문항의 순위표에서 누른 클릭이 다음 문항의 순위표를 넘기지 않는다.
+  assert.deepEqual(game.next({ from: 'leaderboard', questionIndex: 0 }), { ok: true, phase: 'intro' });
+  clock.advance(3000);
+  game.answer(a.playerId, { questionIndex: 1, choiceId: 'q1a' });
+  // reveal에서 연타: 첫 번째만 넘기고 나머지는 stale
+  assert.deepEqual(game.next({ from: 'reveal', questionIndex: 1 }), { ok: true, phase: 'leaderboard' });
+  assert.deepEqual(game.next({ from: 'reveal', questionIndex: 1 }), { ok: true, phase: 'leaderboard', stale: true });
+  assert.deepEqual(game.next({ from: 'leaderboard', questionIndex: 0 }), { ok: true, phase: 'leaderboard', stale: true });
+  assert.equal(game.questionIndex, 1);
+
+  // 값이 없으면 기존 동작 그대로
+  assert.deepEqual(game.next(), { ok: true, phase: 'intro' });
+  assert.equal(game.questionIndex, 2);
+  assert.deepEqual(game.next({}), { ok: true, phase: 'intro' });
+
+  // 게임이 없으면 from이 있어도 NO_GAME
+  game.end();
+  assert.deepEqual(game.next({ from: 'reveal', questionIndex: 2 }), { ok: false, error: 'NO_GAME' });
+});
+
+test('자동 전환: 미니게임(멈추기·가위바위보) reveal에는 걸리지 않고 autoNextMs도 없다', () => {
+  const ctx = autoSetup({ revealAutoMs: 2000, items: [stopItem('s', 5000), rpsItem('r'), ...sampleQuiz(1).questions] });
+  const { game, clock } = ctx;
+  const a = join(game, '철수');
+  const views = [host, asPlayer(a.playerId)];
+
+  for (const [index, submit] of [
+    [0, () => game.submitStop(a.playerId, { questionIndex: 0, elapsedMs: 100 })],
+    [1, () => game.submitRps(a.playerId, { questionIndex: 1, hand: 'rock', betPct: 0 })],
+  ]) {
+    openNext(ctx);
+    clock.advance(100);
+    assert.deepEqual(submit(), { ok: true });
+    assert.equal(game.phase, 'reveal');
+    assert.equal(game.questionIndex, index);
+    assert.equal(clock.timers.length, 0, `미니게임 ${index}: 타이머가 없다`);
+    assert.equal(game.revealAutoAt, null);
+    for (const v of views) assert.equal(findKey(game.stateFor(v), ['autoNextMs']), null);
+    clock.advance(10 * 60 * 1000);
+    assert.equal(game.phase, 'reveal', `미니게임 ${index}: 자동으로 넘어가지 않는다`);
+    assert.deepEqual(game.next({ from: 'reveal', questionIndex: index }), { ok: true, phase: 'leaderboard' });
+  }
+
+  // 같은 게임의 일반 문제에는 걸린다.
+  openNext(ctx);
+  game.answer(a.playerId, { questionIndex: 2, choiceId: 'q0a' });
+  assert.equal(game.phase, 'reveal');
+  for (const v of views) assert.equal(game.stateFor(v).autoNextMs, 2000);
+  clock.advance(2000);
+  assert.equal(game.phase, 'leaderboard');
+});
+
+test('자동 전환: reveal에서 게임 종료·새 게임·프로세스 종료(stop) 뒤에는 남은 타이머가 발화하지 않는다', () => {
+  const toReveal = () => {
+    const ctx = autoSetup({ revealAutoMs: 2000, questions: 2 });
+    const a = join(ctx.game, '철수');
+    openNext(ctx);
+    ctx.game.answer(a.playerId, { questionIndex: 0, choiceId: 'q0a' });
+    assert.equal(ctx.game.phase, 'reveal');
+    assert.equal(ctx.clock.timers.length, 1);
+    ctx.clock.advance(500);
+    return ctx;
+  };
+
+  // 게임 종료
+  let ctx = toReveal();
+  ctx.game.end();
+  assert.equal(ctx.clock.timers.length, 0);
+  let before = broadcasts(ctx);
+  ctx.clock.advance(60 * 1000);
+  assert.equal(ctx.game.phase, 'idle');
+  assert.equal(broadcasts(ctx), before);
+
+  // 새 게임 만들기: 새 대기실이 옛 타이머로 바뀌지 않는다.
+  ctx = toReveal();
+  assert.equal(ctx.game.create(ctx.quiz).ok, true);
+  assert.equal(ctx.clock.timers.length, 0);
+  assert.equal(ctx.game.revealAutoAt, null);
+  before = broadcasts(ctx);
+  ctx.clock.advance(60 * 1000);
+  assert.equal(ctx.game.phase, 'lobby');
+  assert.equal(ctx.game.questionIndex, -1);
+  assert.equal(broadcasts(ctx), before);
+
+  // 프로세스 종료: 타이머만 지우고 단계는 그대로(스냅샷은 reveal), state에 autoNextMs가 남지 않는다.
+  ctx = toReveal();
+  ctx.game.stop();
+  assert.equal(ctx.clock.timers.length, 0);
+  ctx.clock.advance(60 * 1000);
+  assert.equal(ctx.game.phase, 'reveal');
+  assert.equal('autoNextMs' in ctx.game.stateFor(host), false);
+
+  // 저장소 전체 삭제(discard)
+  ctx = toReveal();
+  ctx.game.discard();
+  assert.equal(ctx.clock.timers.length, 0);
+  ctx.clock.advance(60 * 1000);
+  assert.equal(ctx.game.phase, 'idle');
+});
+
+test('자동 전환: reveal(일반 문제)에서 복구되면 전체 길이로 다시 걸리고, 스냅샷 형식은 그대로다', async () => {
+  const ctx = autoSetup({ revealAutoMs: 2000, items: [...sampleQuiz(1).questions, stopItem('s', 5000)] });
+  const { game, clock } = ctx;
+  const a = join(game, '철수');
+  openNext(ctx);
+  game.answer(a.playerId, { questionIndex: 0, choiceId: 'q0a' });
+  assert.equal(game.phase, 'reveal');
+  clock.advance(1500); // 자동 전환 0.5초 전에 재시작
+  await game.flush();
+  game.stop();
+
+  // 스냅샷에는 자동 전환과 관련된 필드가 없다(버전·필드 그대로).
+  const saved = await ctx.store.loadSnapshot();
+  assert.equal(saved.version, 1);
+  assert.deepEqual(Object.keys(saved).sort(), [
+    'code', 'joinSeq', 'kickedNames', 'kickedTokens', 'lastCounts', 'lastMini', 'phase', 'players',
+    'podiumStep', 'questionIndex', 'quiz', 'savedAt', 'version',
+  ]);
+  assert.equal(findKey(saved, ['autoNextMs', 'revealAutoAt', 'revealAutoMs']), null);
+
+  const boot = (revealAutoMs) => {
+    const c = new FakeClock(clock.t + 5000);
+    const g = new Game({ store: ctx.store, now: c.now, setTimer: c.setTimer, clearTimer: c.clearTimer, revealAutoMs });
+    return { clock: c, game: g };
+  };
+
+  const next = boot(2000);
+  assert.equal(await next.game.restoreFromStore(), true);
+  assert.equal(next.game.phase, 'reveal');
+  assert.equal(next.clock.timers.length, 1);
+  assert.equal(next.game.stateFor(host).autoNextMs, 2000, '남은 시간이 아니라 전체 길이로 다시 건다');
+  next.clock.advance(1999);
+  assert.equal(next.game.phase, 'reveal');
+  next.clock.advance(1);
+  assert.equal(next.game.phase, 'leaderboard');
+  assert.equal(next.game.questionIndex, 0);
+  await next.game.flush();
+  next.game.stop();
+
+  // leaderboard에서 복구되면 걸리지 않는다.
+  const board = boot(2000);
+  assert.equal(await board.game.restoreFromStore(), true);
+  assert.equal(board.game.phase, 'leaderboard');
+  assert.equal(board.clock.timers.length, 0);
+  // 미니게임 reveal에서 복구돼도 걸리지 않는다.
+  board.game.next();
+  board.clock.advance(3000);
+  board.game.join({ code: board.game.code, nickname: 'x', playerToken: a.playerToken });
+  assert.deepEqual(board.game.submitStop(a.playerId, { questionIndex: 1, elapsedMs: 100 }), { ok: true });
+  assert.equal(board.game.phase, 'reveal');
+  await board.game.flush();
+  board.game.stop();
+  const mini = boot(2000);
+  assert.equal(await mini.game.restoreFromStore(), true);
+  assert.equal(mini.game.phase, 'reveal');
+  assert.equal(mini.game.kind, 'stop');
+  assert.equal(mini.clock.timers.length, 0);
+  assert.equal(findKey(mini.game.stateFor(host), ['autoNextMs']), null);
+  mini.clock.advance(60 * 1000);
+  assert.equal(mini.game.phase, 'reveal');
+});
+
+test('자동 전환: 꺼져 있으면(기본) 타이머도 autoNextMs 필드도 없고 진행자가 눌러야 넘어간다', async () => {
+  for (const revealAutoMs of [undefined, 0, -1, 1.5, '2000', null, NaN]) {
+    const ctx = autoSetup({ revealAutoMs, questions: 1 });
+    const { game, clock } = ctx;
+    const a = join(game, '철수');
+    openNext(ctx);
+    game.answer(a.playerId, { questionIndex: 0, choiceId: 'q0a' });
+    assert.equal(game.phase, 'reveal');
+    assert.equal(clock.timers.length, 0, `revealAutoMs=${String(revealAutoMs)}`);
+    for (const v of [host, asPlayer(a.playerId)]) assert.equal(findKey(game.stateFor(v), ['autoNextMs']), null);
+    clock.advance(10 * 60 * 1000);
+    assert.equal(game.phase, 'reveal');
+    // 꺼진 채로 복구해도 걸리지 않는다.
+    await game.flush();
+    const next = reboot(ctx);
+    assert.equal(await next.game.restoreFromStore(), true);
+    assert.equal(next.game.phase, 'reveal');
+    assert.equal(next.clock.timers.length, 0);
+    assert.deepEqual(game.next({ from: 'reveal', questionIndex: 0 }), { ok: true, phase: 'leaderboard' });
+  }
+});
+
+test('자동 전환: reveal 이전 단계(lobby·intro·open)와 이후 단계의 state에는 autoNextMs가 없다', () => {
+  const ctx = autoSetup({ revealAutoMs: 2000, questions: 1 });
+  const { game, clock } = ctx;
+  const a = join(game, '철수');
+  const views = [host, asPlayer(a.playerId), { role: 'player', playerId: null }];
+  const none = (label) => {
+    for (const v of views) assert.equal(findKey(game.stateFor(v), ['autoNextMs']), null, label);
+  };
+  none('lobby');
+  game.next();
+  none('intro');
+  clock.advance(3000);
+  none('open');
+  game.answer(a.playerId, { questionIndex: 0, choiceId: 'q0a' });
+  assert.equal(game.stateFor(host).autoNextMs, 2000);
+  // 입장하지 않은 소켓에는 공통 필드만 간다.
+  assert.equal('autoNextMs' in game.stateFor(views[2]), false);
+  clock.advance(2000);
+  none('leaderboard');
+  game.next();
+  none('podium');
+  game.next(); game.next(); game.next(); game.next();
+  assert.equal(game.phase, 'final');
+  none('final');
+});
+
+test('자동 전환 설정: createApp 옵션 > env REVEAL_AUTO_MS > 기본 2000, 0 또는 500~30000만 받고 그 밖은 기본값과 경고', () => {
+  const { resolveRevealAutoMs } = require('../../server/app');
+  const run = (option, env) => {
+    const warnings = [];
+    const value = resolveRevealAutoMs(option, env, { warn: (m) => warnings.push(m) });
+    return [value, warnings.length];
+  };
+  // 기본
+  assert.deepEqual(run(undefined, {}), [2000, 0]);
+  assert.deepEqual(run(undefined, { REVEAL_AUTO_MS: '' }), [2000, 0]);
+  assert.deepEqual(run(null, { REVEAL_AUTO_MS: '  ' }), [2000, 0]);
+  // env
+  assert.deepEqual(run(undefined, { REVEAL_AUTO_MS: '0' }), [0, 0]);
+  assert.deepEqual(run(undefined, { REVEAL_AUTO_MS: '500' }), [500, 0]);
+  assert.deepEqual(run(undefined, { REVEAL_AUTO_MS: ' 1500 ' }), [1500, 0]);
+  assert.deepEqual(run(undefined, { REVEAL_AUTO_MS: '30000' }), [30000, 0]);
+  // 옵션이 env보다 먼저
+  assert.deepEqual(run(0, { REVEAL_AUTO_MS: '5000' }), [0, 0]);
+  assert.deepEqual(run(800, { REVEAL_AUTO_MS: '5000' }), [800, 0]);
+  assert.deepEqual(run(800, { REVEAL_AUTO_MS: 'abc' }), [800, 0]);
+  // 범위 밖·형식 오류 -> 기본값 + 경고 1번
+  for (const bad of ['499', '30001', '-1', '1.5', '2e3', 'abc', '2000ms', '0x10']) {
+    assert.deepEqual(run(undefined, { REVEAL_AUTO_MS: bad }), [2000, 1], `env ${bad}`);
+  }
+  for (const bad of [499, 30001, -1, 1.5, NaN, Infinity, 'abc', true, {}]) {
+    assert.deepEqual(run(bad, {}), [2000, 1], `옵션 ${String(bad)}`);
+  }
+});

@@ -67,6 +67,9 @@ const kindOfQ = (q) => (q?.type === 'stop' || q?.type === 'rps' ? q.type : 'quiz
 const RPS_BET_OPTIONS = [0, 25, 50, 100];
 const RPS_MIN_STAKE = 300;
 const STOP_EXTRA_MS = 5000;
+// 시뮬레이션으로 정답 공개에 들어오면 이 시간 뒤 순위표로 넘긴다(서버의 REVEAL_AUTO_MS 기본값과 같다).
+// 주소로 고른 정적 화면(mock=reveal 등)은 넘기지 않는다.
+const REVEAL_AUTO_MS = 2000;
 const STOP_HIDE_AFTER_MS = 2000;
 const HAND_IDS = ['rock', 'paper', 'scissors'];
 const BEATS = { rock: 'scissors', scissors: 'paper', paper: 'rock' };
@@ -153,6 +156,8 @@ export function createMockSocket(role) {
     betPct: null,
     variant: start.variant,
     openEnd: 0,
+    autoEnd: 0, // 정답 공개 뒤 자동 전환 예정 시각. 걸려 있지 않으면 0
+    entered: false, // 첫 화면(주소로 고른 단계)을 이미 그렸는지
     timer: 0,
     ticker: 0,
     progress: 0,
@@ -297,6 +302,7 @@ export function createMockSocket(role) {
       if (role === 'player') s.me.answeredChoiceId = sim.answered;
     } else if (sim.phase === 'reveal') {
       s.question = pubQ;
+      if (sim.autoEnd) s.autoNextMs = Math.max(0, sim.autoEnd - performance.now());
       s.correctChoiceId = q.answerChoiceId;
       s.counts = {};
       q.choices.forEach((c) => {
@@ -311,11 +317,21 @@ export function createMockSocket(role) {
         Object.assign(s.me, { choiceId, correct, gained: correct ? 812 : 0, rank: meRank });
       }
     } else if (sim.phase === 'leaderboard') {
+      // 서버 계약에 맞춘다: 직전 점수 = score - gained(0 이상), rankDelta = 직전 순위 - 현재 순위.
+      // 첫 항목은 모두 0점에서 시작하므로 gained = score, rankDelta = 0 이다.
+      const first = sim.qi === 0;
       s.ranking = players.map((p, i) => ({
-        rank: p.rank, playerId: p.playerId, nickname: p.nickname, score: p.score, rankDelta: p.rankDelta,
+        rank: p.rank, playerId: p.playerId, nickname: p.nickname, score: p.score, rankDelta: 0,
         // 가위바위보 뒤의 순위표에는 잃은 점수(음수)가 섞인다.
-        gained: kind === 'rps' && i % 3 === 1 ? -Math.max(300, p.gained) : p.gained,
+        gained: first ? p.score : kind === 'rps' && i % 3 === 1 ? -Math.max(300, p.gained) : Math.min(p.gained, p.score),
       }));
+      if (!first) {
+        [...s.ranking]
+          .sort((a, b) => (b.score - b.gained) - (a.score - a.gained))
+          .forEach((r, i) => {
+            r.rankDelta = i + 1 - r.rank;
+          });
+      }
       if (role === 'player') s.me.rank = meRank;
     } else if (sim.phase === 'podium') {
       s.step = sim.step;
@@ -340,8 +356,15 @@ export function createMockSocket(role) {
   function enter(phase) {
     clearTimeout(sim.timer);
     clearInterval(sim.ticker);
+    const live = sim.entered; // 주소로 고른 첫 화면이 아니라 진행하다 들어온 단계인지
+    sim.entered = true;
+    sim.autoEnd = 0;
     sim.phase = phase;
-    if (phase === 'intro') {
+    if (phase === 'reveal' && live && kindOfQ(question()) === 'quiz') {
+      // 일반 문제의 정답 공개만 자동으로 순위표로 넘어간다. 미니게임 결과는 진행자가 넘긴다.
+      sim.autoEnd = performance.now() + REVEAL_AUTO_MS;
+      sim.timer = setTimeout(() => enter('leaderboard'), REVEAL_AUTO_MS);
+    } else if (phase === 'intro') {
       sim.openEnd = performance.now() + 3000;
       sim.timer = setTimeout(() => enter('open'), 3000);
     } else if (phase === 'open') {
@@ -409,6 +432,11 @@ export function createMockSocket(role) {
       return pushPlayers();
     }
     if (ev === 'host:next') {
+      // 진행자가 보고 누른 단계·문항이 지금과 다르면 넘기지 않는다(자동 전환과 겹친 입력).
+      if ((payload?.from !== undefined && payload.from !== sim.phase)
+        || (payload?.questionIndex !== undefined && payload.questionIndex !== sim.qi)) {
+        return ack({ ok: true, phase: sim.phase, stale: true });
+      }
       const last = sim.qi >= QUIZ.questions.length - 1;
       if (sim.phase === 'lobby') enter('intro');
       else if (sim.phase === 'reveal') enter('leaderboard');
