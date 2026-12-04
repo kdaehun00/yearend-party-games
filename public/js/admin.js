@@ -10,6 +10,9 @@ const MAX_IMPORT = 60 * 1024 * 1024;
 let quiz = { title: '', questions: [] };
 let working = false;
 
+/** 문제 미리보기 주소(진행자 화면을 미리보기 소켓으로 연다). index 를 주면 그 문제부터. */
+const previewUrl = (index) => `${MOCK ? '/host.html?mock=idle&preview=1' : '/host?preview=1'}${index == null ? '' : `&q=${index}`}`;
+
 const urlOf = (o) => o?.imageUrl || (o?.imageId ? `/img/${encodeURIComponent(o.imageId)}` : null);
 
 /** API 호출 공통 처리: 401 이면 로그인 화면으로, 그 외 오류는 토스트. 실패 시 undefined. */
@@ -43,6 +46,17 @@ async function load() {
 /* ---------- 목록 ---------- */
 
 function summaryOf(q) {
+  const type = typeOf(q);
+  if (type === 'stop') {
+    const targetMs = Number(q.targetMs) || STOP_DEFAULT_MS;
+    return `목표 ${(targetMs / 1000).toFixed(2)}초 · 가까울수록 고득점 (1,000~100점) · 최대 ${((targetMs + 5000) / 1000).toFixed(2)}초`;
+  }
+  if (type === 'rps') return `판돈 참가만·25%·50%·올인 (최소 300점) · ${q.timeLimitSec}초`;
+  const choices = Array.isArray(q.choices) ? q.choices : [];
+  return quizSummary({ ...q, choices });
+}
+
+function quizSummary(q) {
   const n = q.choices.length;
   const ansIdx = q.choices.findIndex((c) => c.id === q.answerChoiceId);
   const ans = q.choices[ansIdx];
@@ -114,12 +128,16 @@ function questionItem(q, i) {
   h('div', { class: 'summary' },
     imgEl(urlOf(q.body), 'thumb', ''),
     h('div', { class: 'txt' },
-      h('strong', { text: q.body?.text || '(이미지 문제)' }),
+      h('strong', {},
+        typeOf(q) === 'quiz' ? null : h('span', { class: 'type-tag', text: '미니게임' }),
+        typeOf(q) === 'quiz' ? q.body?.text || '(이미지 문제)' : q.body?.text || MINI_TYPES[typeOf(q)].name),
       h('small', { text: summaryOf(q) }))),
   h('div', { class: 'acts' },
     h('button', { class: 'btn small', type: 'button', text: '▲', title: '위로', 'aria-label': '위로', disabled: i === 0 || working, onclick: () => move(i, i - 1) }),
     h('button', { class: 'btn small', type: 'button', text: '▼', title: '아래로', 'aria-label': '아래로', disabled: i === last || working, onclick: () => move(i, i + 1) }),
-    h('button', { class: 'btn small', type: 'button', text: '수정', onclick: () => openEditor(q) }),
+    // draggable 을 꺼서 링크를 끌어도 행 순서 변경이 시작되지 않게 한다.
+    h('a', { class: 'btn small', href: previewUrl(i), target: '_blank', rel: 'noopener', draggable: 'false', text: '미리보기', 'aria-label': `${i + 1}번 문제 미리보기` }),
+    h('button', { class: 'btn small', type: 'button', text: '수정', onclick: () => (typeOf(q) === 'quiz' ? openEditor(q) : openMiniEditor(typeOf(q), q)) }),
     h('button', { class: 'btn small danger', type: 'button', text: '삭제', onclick: () => removeQuestion(q, i) })));
   return li;
 }
@@ -158,6 +176,9 @@ function render() {
   app.replaceChildren(
     h('header', { class: 'admin-head' },
       h('h1', { text: '문제 관리' }),
+      quiz.questions.length
+        ? h('a', { class: 'btn small', href: previewUrl(), target: '_blank', rel: 'noopener', text: '문제 미리보기' })
+        : null,
       h('a', { class: 'btn small', href: MOCK ? '/host.html?mock=idle' : '/host', text: '진행자 화면 열기' }),
       h('button', {
         class: 'btn small', type: 'button', text: '로그아웃',
@@ -171,6 +192,7 @@ function render() {
       h('strong', { text: `문제 ${quiz.questions.length}개` }),
       h('span', { class: 'muted', text: '위에서부터 출제됩니다. 진행 중인 게임에는 반영되지 않습니다.' }),
       h('span', { class: 'grow' }),
+      Object.entries(MINI_TYPES).map(([type, t]) => h('button', { class: 'btn', type: 'button', text: t.addLabel, onclick: () => openMiniEditor(type, null) })),
       h('button', { class: 'btn primary', type: 'button', text: '문제 추가', onclick: () => openEditor(null) })),
     list,
     h('div', { class: 'tools card' },
@@ -461,6 +483,124 @@ function openEditor(q) {
   paint();
   document.body.append(dialog);
   dialog.showModal();
+}
+
+/* ---------- 미니게임 항목 ---------- */
+
+const MINI_TYPES = {
+  stop: { name: '7.77초 멈추기', addLabel: '7.77초 멈추기 추가' },
+  rps: { name: '베팅 가위바위보', addLabel: '베팅 가위바위보 추가' },
+};
+const typeOf = (q) => (q?.type === 'stop' || q?.type === 'rps' ? q.type : 'quiz');
+const STOP_MIN_MS = 1000;
+const STOP_MAX_MS = 20000;
+const STOP_DEFAULT_MS = 7770;
+
+/** 미니게임 추가·수정 대화상자. 유형은 만들 때 정해지고 수정으로 바꿀 수 없다. */
+function openMiniEditor(type, q) {
+  const draft = {
+    id: q?.id || null,
+    seconds: ((Number(q?.targetMs) || STOP_DEFAULT_MS) / 1000).toFixed(2),
+    timeLimitSec: String(q?.timeLimitSec || 20),
+  };
+  let saving = false;
+  let message = '';
+  const dialog = h('dialog', { class: 'editor mini', onclose: () => dialog.remove() });
+
+  /** 입력값을 서버에 보낼 본문으로 바꾼다. 잘못된 값이면 { error }. */
+  function payloadOf() {
+    if (type === 'stop') {
+      const sec = Number(draft.seconds);
+      const targetMs = Math.round(sec * 100) * 10; // 0.01초 단위
+      if (!String(draft.seconds).trim() || !Number.isFinite(sec) || targetMs < STOP_MIN_MS || targetMs > STOP_MAX_MS) {
+        return { error: '목표 시간은 1.00~20.00초 사이여야 합니다.' };
+      }
+      return { type, targetMs };
+    }
+    const t = Number(draft.timeLimitSec);
+    if (!Number.isInteger(t) || t < 5 || t > 60) return { error: '제한 시간은 5~60초 사이 정수여야 합니다.' };
+    return { type, timeLimitSec: t };
+  }
+
+  async function saveDraft() {
+    if (saving) return;
+    const payload = payloadOf();
+    message = payload.error || '';
+    if (message) return void paint();
+    saving = true;
+    paint();
+    try {
+      const saved = draft.id
+        ? await api('PUT', `/api/admin/questions/${encodeURIComponent(draft.id)}`, payload)
+        : await api('POST', '/api/admin/questions', payload);
+      if (draft.id) quiz.questions = quiz.questions.map((x) => (x.id === draft.id ? saved : x));
+      else quiz.questions = [...quiz.questions, saved];
+      dialog.close();
+      render();
+      toast('저장했습니다.');
+    } catch (err) {
+      saving = false;
+      if (err.status === 401) {
+        dialog.close();
+        return void showLogin();
+      }
+      message = errText(err);
+      paint();
+    }
+  }
+
+  function paint() {
+    const field = type === 'stop'
+      ? h('label', { class: 'time-row' },
+        h('span', { text: '목표 시간' }),
+        h('input', {
+          type: 'number', min: '1', max: '20', step: '0.01', inputmode: 'decimal', value: draft.seconds, 'aria-label': '목표 시간(초)',
+          oninput: (e) => {
+            draft.seconds = e.target.value;
+          },
+        }),
+        h('span', { class: 'muted', text: '초 (1.00~20.00)' }))
+      : h('label', { class: 'time-row' },
+        h('span', { text: '제한 시간' }),
+        h('input', {
+          type: 'number', min: '5', max: '60', step: '1', value: draft.timeLimitSec, 'aria-label': '제한 시간(초)',
+          oninput: (e) => {
+            draft.timeLimitSec = e.target.value;
+          },
+        }),
+        h('span', { class: 'muted', text: '초 (5~60)' }));
+    const notes = type === 'stop'
+      ? [
+        '3·2·1 뒤에 모든 화면에서 타이머가 동시에 시작되고, 숫자는 2초 뒤에 가려집니다.',
+        '목표 시간에 가깝게 멈춘 순서로 1,000~100점을 받습니다. 누르지 않으면 0점입니다.',
+        '목표 시간에서 5초가 지나면 자동으로 마감됩니다.',
+      ]
+      : [
+        '참가자가 판돈(참가만·25%·50%·올인)과 손을 골라 서버와 한 판 겨룹니다.',
+        '이기면 판돈만큼 얻고, 지면 판돈만큼 잃고, 비기면 그대로입니다. 최소 판돈은 300점입니다.',
+        '한 항목이 한 판입니다. 여러 판을 하려면 항목을 여러 개 추가하세요.',
+      ];
+    const form = h('form', {
+      method: 'dialog',
+      onsubmit: (e) => {
+        e.preventDefault();
+        saveDraft();
+      },
+    },
+    h('h2', { text: `${MINI_TYPES[type].name} ${draft.id ? '수정' : '추가'}` }),
+    field,
+    h('ul', { class: 'mini-notes' }, notes.map((text) => h('li', { text }))),
+    h('div', { class: 'editor-foot' },
+      h('p', { class: 'form-msg', role: 'alert', text: message }),
+      h('button', { class: 'btn', type: 'button', text: '취소', onclick: () => dialog.close() }),
+      h('button', { class: 'btn primary', type: 'submit', text: saving ? '저장 중…' : '저장', disabled: saving })));
+    dialog.replaceChildren(form);
+  }
+
+  paint();
+  document.body.append(dialog);
+  dialog.showModal();
+  dialog.querySelector('input')?.select();
 }
 
 mountMock('admin');

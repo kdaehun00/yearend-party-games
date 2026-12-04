@@ -13,7 +13,12 @@
 
 const { EventEmitter } = require('node:events');
 const crypto = require('node:crypto');
-const { scoreFor, clampElapsed, rankPlayers } = require('./scoring');
+const {
+  scoreFor, clampElapsed, rankPlayers,
+  stopElapsed, stopResults, rpsStake, rpsOutcome, rpsDelta,
+  STOP_TARGET_DEFAULT_MS, STOP_TARGET_MIN_MS, STOP_TARGET_MAX_MS, STOP_EXTRA_MS, STOP_HIDE_AFTER_MS,
+  RPS_BET_OPTIONS, RPS_MIN_STAKE, RPS_HANDS,
+} = require('./scoring');
 
 const INTRO_MS = 3000;
 const MAX_PLAYERS = 100;
@@ -23,6 +28,9 @@ const SNAPSHOT_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 // 마감 감시 타이머: intro/open 동안 이 간격으로 마감 시각을 다시 확인한다.
 // 전환 타이머가 어떤 이유로든 실행되지 않았거나 전환 중 예외가 났을 때 문제에 갇히지 않게 하는 방어 장치다.
 const WATCHDOG_INTERVAL_MS = 1000;
+
+// 7.77초 멈추기 공개 때 참가자 휴대폰에 보여 주는 상위 기록 수(진행자 화면에는 전원이 나간다).
+const STOP_TOP_COUNT = 3;
 
 const imageUrl = (imageId) => (imageId ? `/img/${imageId}` : null);
 
@@ -57,6 +65,17 @@ function publicQuestion(q) {
   };
 }
 
+/** 항목 종류. type이 없거나 모르는 값이면 일반 문제(quiz)다. */
+function kindOf(q) {
+  return q && (q.type === 'stop' || q.type === 'rps') ? q.type : 'quiz';
+}
+
+/** 7.77초 멈추기 항목의 목표 시간. 저장된 값이 범위를 벗어나면 기본값을 쓴다. */
+function stopTargetMs(q) {
+  const t = q && q.targetMs;
+  return Number.isInteger(t) && t >= STOP_TARGET_MIN_MS && t <= STOP_TARGET_MAX_MS ? t : STOP_TARGET_DEFAULT_MS;
+}
+
 function questionImageIds(q) {
   return [q.body.imageId, ...q.choices.map((c) => c.imageId)].filter(Boolean);
 }
@@ -71,8 +90,9 @@ class Game extends EventEmitter {
    *   introMs     준비 카운트다운 길이(기본 3000). 테스트에서만 줄인다.
    *   watchdogMs  마감 감시 간격(기본 1000). 테스트에서만 줄인다.
    *   log         console 대용(기본 console)
+   *   randomInt   (n) => 0..n-1. 가위바위보의 서버 손을 뽑는 데만 쓴다(기본 crypto.randomInt). 테스트에서만 바꾼다.
    */
-  constructor({ store, now, setTimer, clearTimer, introMs, watchdogMs, log } = {}) {
+  constructor({ store, now, setTimer, clearTimer, introMs, watchdogMs, log, randomInt } = {}) {
     super();
     this.store = store || null;
     this.now = now || Date.now;
@@ -81,6 +101,7 @@ class Game extends EventEmitter {
     this.introMs = introMs == null ? INTRO_MS : introMs;
     this.watchdogMs = watchdogMs == null ? WATCHDOG_INTERVAL_MS : watchdogMs;
     this.log = log || console;
+    this.randomInt = randomInt || ((n) => crypto.randomInt(n));
     this._timer = null;
     this._watchdog = null;
     this._saving = false;
@@ -102,6 +123,7 @@ class Game extends EventEmitter {
     this.joinSeq = 0;
     this.podiumStep = 0;
     this.lastCounts = null;
+    this.lastMini = null; // 마지막으로 공개한 미니게임의 결과(진행자·참가자 reveal state의 재료)
     this.round = null; // intro/open 동안의 휘발 상태
   }
 
@@ -153,6 +175,7 @@ class Game extends EventEmitter {
 
   get active() { return this.phase !== 'idle'; }
   get question() { return this.quiz && this.quiz.questions[this.questionIndex]; }
+  get kind() { return kindOf(this.question); }
 
   // ---------------------------------------------------------------- 진행자
 
@@ -323,6 +346,8 @@ class Game extends EventEmitter {
     if (questionIndex !== this.questionIndex) return { ok: false, error: 'NOT_OPEN' };
     if (receivedAt > this.round.openedAt + this.round.durationMs) return { ok: false, error: 'NOT_OPEN' };
     if (player.eligibleFrom > this.questionIndex) return { ok: false, error: 'NOT_OPEN' };
+    // 미니게임 항목에는 보기가 없다. 전용 이벤트(player:stop, player:rps)로만 받는다.
+    if (this.kind !== 'quiz') return { ok: false, error: 'NOT_OPEN' };
     if (this.round.answers.has(playerId)) return { ok: false, error: 'ALREADY_ANSWERED' };
     if (typeof choiceId !== 'string' || !this.question.choices.some((c) => c.id === choiceId)) {
       return { ok: false, error: 'BAD_CHOICE' };
@@ -331,6 +356,51 @@ class Game extends EventEmitter {
       choiceId,
       elapsedMs: clampElapsed(receivedAt - this.round.openedAt, this.round.durationMs),
     });
+    this._emitProgress();
+    this._revealIfAllAnswered();
+    return { ok: true };
+  }
+
+  /**
+   * 미니게임 제출의 공통 검증. 통과하면 { player, receivedAt }, 아니면 { error }.
+   * 판정 순서는 answer()와 같다.
+   */
+  _miniSubmission(playerId, kind, questionIndex) {
+    const player = this.players.get(playerId);
+    if (!player) return { error: 'NOT_JOINED' };
+    const receivedAt = this.now();
+    if (this.phase !== 'open' || !this.round) return { error: 'NOT_OPEN' };
+    if (questionIndex !== this.questionIndex) return { error: 'NOT_OPEN' };
+    if (receivedAt > this.round.openedAt + this.round.durationMs) return { error: 'NOT_OPEN' };
+    if (player.eligibleFrom > this.questionIndex) return { error: 'NOT_OPEN' };
+    if (this.kind !== kind) return { error: 'NOT_OPEN' };
+    if (this.round.answers.has(playerId)) return { error: 'ALREADY_ANSWERED' };
+    return { player, receivedAt };
+  }
+
+  /**
+   * 7.77초 멈추기: "멈춰!"를 누른 시각 제출. 첫 제출이 확정이다.
+   * elapsedMs는 참가자 화면이 잰 값(ms)이고, 서버가 잰 값과 허용 오차 안에서 맞을 때만 쓴다(scoring.stopElapsed).
+   * 숫자가 아니면 BAD_INPUT, 숫자인데 범위·허용 오차 밖이면 거절하지 않고 서버 값으로 바꾼다.
+   * ack에는 기록을 넣지 않는다(공개 전에는 본인 기록도 알려 주지 않는다).
+   */
+  submitStop(playerId, { questionIndex, elapsedMs } = {}) {
+    const sub = this._miniSubmission(playerId, 'stop', questionIndex);
+    if (sub.error) return { ok: false, error: sub.error };
+    if (typeof elapsedMs !== 'number' || !Number.isFinite(elapsedMs)) return { ok: false, error: 'BAD_INPUT' };
+    const record = stopElapsed(elapsedMs, sub.receivedAt - this.round.openedAt, this.round.durationMs);
+    this.round.answers.set(playerId, record);
+    this._emitProgress();
+    this._revealIfAllAnswered();
+    return { ok: true };
+  }
+
+  /** 베팅 가위바위보: 손과 판돈 비율 제출. 첫 제출이 확정이다. 판돈·증감은 공개 때 서버가 계산한다. */
+  submitRps(playerId, { questionIndex, hand, betPct } = {}) {
+    const sub = this._miniSubmission(playerId, 'rps', questionIndex);
+    if (sub.error) return { ok: false, error: sub.error };
+    if (!RPS_HANDS.includes(hand) || !RPS_BET_OPTIONS.includes(betPct)) return { ok: false, error: 'BAD_INPUT' };
+    this.round.answers.set(playerId, { hand, betPct });
     this._emitProgress();
     this._revealIfAllAnswered();
     return { ok: true };
@@ -347,7 +417,10 @@ class Game extends EventEmitter {
       preload: shuffle(questionImageIds(this.question).map(imageUrl)),
       answers: new Map(),
       openedAt: null,
-      durationMs: this.question.timeLimitSec * 1000,
+      // 7.77초 멈추기는 목표 시간에서 파생한다(항목의 timeLimitSec은 이전 버전 호환용 값).
+      durationMs: this.kind === 'stop'
+        ? stopTargetMs(this.question) + STOP_EXTRA_MS
+        : this.question.timeLimitSec * 1000,
     };
     this._schedule('intro -> open', () => this._startOpen(), this.introMs);
     this._armWatchdog();
@@ -386,6 +459,8 @@ class Game extends EventEmitter {
 
   _reveal() {
     if (this.phase !== 'open') return;
+    if (this.kind === 'stop') { this._revealStop(); return; }
+    if (this.kind === 'rps') { this._revealRps(); return; }
     const q = this.question;
     const { answers, durationMs } = this.round;
     const before = new Map(this._standings().map((p) => [p.playerId, p.rank]));
@@ -425,9 +500,135 @@ class Game extends EventEmitter {
       player.last = last;
     }
     this.lastCounts = counts;
+    this.lastMini = null;
     this.round = null;
     this.phase = 'reveal';
     this._changed();
+  }
+
+  /** 미니게임 기록의 공통 부분. choiceId·correct는 일반 문제 기록과 모양을 맞추기 위한 빈 값이다. */
+  _miniLast(player, before, fields) {
+    return {
+      questionIndex: this.questionIndex,
+      kind: this.kind,
+      choiceId: null,
+      correct: false,
+      gained: 0,
+      canAnswer: player.eligibleFrom <= this.questionIndex,
+      prevRank: this.questionIndex === 0 ? null : before.get(player.playerId),
+      ...fields,
+    };
+  }
+
+  /** 계산이 끝난 미니게임 결과를 한꺼번에 반영한다. 미니게임은 score만 바꾼다(정답 수·정답 시간은 그대로). */
+  _commitMini(results, mini) {
+    this._cancelTimer();
+    for (const { player, last } of results) {
+      player.score += last.gained;
+      player.last = last;
+    }
+    this.lastCounts = {};
+    this.lastMini = mini;
+    this.round = null;
+    this.phase = 'reveal';
+    this._changed();
+  }
+
+  _revealStop() {
+    const targetMs = stopTargetMs(this.question);
+    const { answers } = this.round;
+    const before = new Map(this._standings().map((p) => [p.playerId, p.rank]));
+    const players = [...this.players.values()].sort((a, b) => a.joinOrder - b.joinOrder);
+
+    // 오차가 같으면 같은 순위·같은 점수이고, 표에서는 입장 순으로 놓는다.
+    const ranked = stopResults(
+      players.filter((p) => answers.has(p.playerId)).map((p) => ({ player: p, ...answers.get(p.playerId) })),
+      targetMs,
+    );
+    const byPlayer = new Map(ranked.map((r) => [r.player.playerId, r]));
+    const results = players.map((player) => {
+      const r = byPlayer.get(player.playerId);
+      return {
+        player,
+        last: this._miniLast(player, before, r
+          ? { gained: r.gained, elapsedMs: r.elapsedMs, errorMs: r.errorMs, stopRank: r.rank, source: r.source }
+          : { elapsedMs: null, errorMs: null, stopRank: null, source: null }),
+      };
+    });
+    this._commitMini(results, {
+      kind: 'stop',
+      questionIndex: this.questionIndex,
+      targetMs,
+      records: ranked.map((r) => ({
+        rank: r.rank,
+        playerId: r.player.playerId,
+        nickname: r.player.nickname,
+        elapsedMs: r.elapsedMs,
+        errorMs: r.errorMs,
+        gained: r.gained,
+        source: r.source,
+        // 서버 측정 경과 − 채택한 기록. 진행자용 기록에만 둔다(참가자용 top·me에는 넣지 않는다).
+        lagMs: r.lagMs,
+      })),
+      noRecordCount: players.length - ranked.length,
+    });
+  }
+
+  _revealRps() {
+    const { answers } = this.round;
+    const before = new Map(this._standings().map((p) => [p.playerId, p.rank]));
+    const players = [...this.players.values()].sort((a, b) => a.joinOrder - b.joinOrder);
+    // 서버 손은 마감 뒤 여기서 처음 정한다. 그 전에는 값이 없으므로 어떤 응답에도 샐 수 없다.
+    const houseHand = RPS_HANDS[this.randomInt(RPS_HANDS.length)];
+    const hands = Object.fromEntries(RPS_HANDS.map((h) => [h, 0]));
+    const outcomes = { win: 0, lose: 0, tie: 0, none: 0 };
+    const movers = [];
+
+    const results = players.map((player) => {
+      const a = answers.get(player.playerId);
+      if (!a) {
+        outcomes.none += 1;
+        return { player, last: this._miniLast(player, before, { hand: null, betPct: null, stake: 0, outcome: null }) };
+      }
+      const stake = rpsStake(player.score, a.betPct);
+      const outcome = rpsOutcome(a.hand, houseHand);
+      const gained = rpsDelta(player.score, stake, outcome);
+      hands[a.hand] += 1;
+      outcomes[outcome] += 1;
+      if (gained !== 0) {
+        movers.push({ playerId: player.playerId, nickname: player.nickname, hand: a.hand, stake, delta: gained });
+      }
+      return { player, last: this._miniLast(player, before, { gained, hand: a.hand, betPct: a.betPct, stake, outcome }) };
+    });
+    // 많이 딴 순. 증감이 같으면 입장 순(sort는 안정 정렬).
+    movers.sort((a, b) => b.delta - a.delta);
+    this._commitMini(results, { kind: 'rps', questionIndex: this.questionIndex, houseHand, hands, outcomes, movers });
+  }
+
+  /** 지금 문제의 미니게임 결과. 스냅샷이 옛 형식이거나 깨져 결과가 없으면 빈 결과를 돌려준다. */
+  _miniResult() {
+    const m = this.lastMini;
+    if (m && m.kind === this.kind && m.questionIndex === this.questionIndex) return m;
+    if (this.kind === 'stop') {
+      return { kind: 'stop', targetMs: stopTargetMs(this.question), records: [], noRecordCount: this.players.size };
+    }
+    return {
+      kind: 'rps',
+      houseHand: null,
+      hands: Object.fromEntries(RPS_HANDS.map((h) => [h, 0])),
+      outcomes: { win: 0, lose: 0, tie: 0, none: this.players.size },
+      movers: [],
+    };
+  }
+
+  /** intro/open에 내려보내는 미니게임 설정. 결과에 해당하는 값은 없다. */
+  _miniSetup(open) {
+    if (this.kind === 'stop') {
+      const mini = { kind: 'stop', targetMs: stopTargetMs(this.question) };
+      if (open) mini.hideAfterMs = STOP_HIDE_AFTER_MS;
+      return mini;
+    }
+    return { kind: 'rps', betOptions: [...RPS_BET_OPTIONS], minStake: RPS_MIN_STAKE };
   }
 
   _changed() {
@@ -487,14 +688,37 @@ class Game extends EventEmitter {
 
     const standings = () => this._standings();
     const myRank = () => standings().find((p) => p.playerId === player.playerId).rank;
+    const kind = this.kind;
+    const isMini = kind !== 'quiz';
 
     switch (this.phase) {
       case 'intro':
+        state.kind = kind;
         state.remainingMs = Math.max(0, this.round.introEndsAt - this.now());
         state.preload = this.round.preload;
+        if (isMini) state.mini = this._miniSetup(false);
         break;
 
       case 'open': {
+        state.kind = kind;
+        if (isMini) {
+          // 공개 전에는 다른 사람의 기록·손·판돈도, 본인의 멈춘 기록도 내려보내지 않는다.
+          state.mini = this._miniSetup(true);
+          state.durationMs = this.round.durationMs;
+          state.remainingMs = Math.max(0, this.round.openedAt + this.round.durationMs - this.now());
+          if (isHost) state.progress = this.progress();
+          if (player) {
+            const a = this.round.answers.get(player.playerId);
+            if (kind === 'stop') {
+              state.me.stopped = !!a;
+            } else {
+              state.me.hand = a ? a.hand : null;
+              state.me.betPct = a ? a.betPct : null;
+            }
+            state.me.canAnswer = player.eligibleFrom <= this.questionIndex;
+          }
+          break;
+        }
         state.question = publicQuestion(this.question);
         state.durationMs = this.round.durationMs;
         state.remainingMs = Math.max(0, this.round.openedAt + this.round.durationMs - this.now());
@@ -508,6 +732,52 @@ class Game extends EventEmitter {
       }
 
       case 'reveal': {
+        state.kind = kind;
+        if (isMini) {
+          const m = this._miniResult();
+          // 공개 뒤 강퇴된 사람의 닉네임은 표에서도 뺀다(순위 번호는 그대로 둔다).
+          const here = (x) => this.players.has(x.playerId);
+          const l = player ? this._lastOf(player) : null;
+          const mine = l && l.kind === kind ? l : {};
+          const own = (name) => (mine[name] == null ? null : mine[name]);
+          if (kind === 'stop') {
+            const records = m.records.filter(here);
+            state.mini = isHost
+              ? {
+                kind,
+                targetMs: m.targetMs,
+                // lagMs가 없던 때의 스냅샷에서 복구한 기록은 값을 알 수 없으므로 null로 내려 준다.
+                records: records.map((r) => ({ ...r, lagMs: Number.isInteger(r.lagMs) ? r.lagMs : null })),
+                noRecordCount: m.noRecordCount,
+              }
+              : {
+                kind,
+                targetMs: m.targetMs,
+                top: records.slice(0, STOP_TOP_COUNT)
+                  .map((r) => ({ rank: r.rank, nickname: r.nickname, elapsedMs: r.elapsedMs, errorMs: r.errorMs })),
+                recordCount: records.length,
+              };
+            if (player) {
+              Object.assign(state.me, {
+                elapsedMs: own('elapsedMs'), errorMs: own('errorMs'), stopRank: own('stopRank'),
+                gained: l.gained, rank: myRank(), canAnswer: l.canAnswer !== false,
+              });
+            }
+          } else {
+            state.mini = { kind, houseHand: m.houseHand, outcomes: { ...m.outcomes } };
+            if (isHost) {
+              state.mini.hands = { ...m.hands };
+              state.mini.movers = m.movers.filter(here).map((x) => ({ ...x }));
+            }
+            if (player) {
+              Object.assign(state.me, {
+                hand: own('hand'), betPct: own('betPct'), stake: mine.stake || 0, outcome: own('outcome'),
+                gained: l.gained, rank: myRank(), canAnswer: l.canAnswer !== false,
+              });
+            }
+          }
+          break;
+        }
         state.question = publicQuestion(this.question);
         state.correctChoiceId = this.question.answerChoiceId;
         state.counts = { ...this.lastCounts };
@@ -523,6 +793,7 @@ class Game extends EventEmitter {
       }
 
       case 'leaderboard': {
+        state.kind = kind;
         const ranked = standings();
         state.ranking = ranked.map((p) => {
           const l = this._lastOf(p);
@@ -593,6 +864,7 @@ class Game extends EventEmitter {
       podiumStep: this.podiumStep,
       joinSeq: this.joinSeq,
       lastCounts: this.lastCounts,
+      lastMini: this.lastMini,
       kickedTokens: [...this.kickedTokens],
       kickedNames: [...this.kickedNames],
       players: [...this.players.values()].map((p) => ({
@@ -629,6 +901,8 @@ class Game extends EventEmitter {
       this.questionIndex = qi;
       this.podiumStep = Number(snapshot.podiumStep) || 0;
       this.lastCounts = snapshot.lastCounts || Object.fromEntries(this.question ? this.question.choices.map((c) => [c.id, 0]) : []);
+      // 예전 스냅샷에는 lastMini가 없다.
+      this.lastMini = snapshot.lastMini && typeof snapshot.lastMini === 'object' ? snapshot.lastMini : null;
       this.kickedTokens = new Set(snapshot.kickedTokens || []);
       this.kickedNames = new Set((snapshot.kickedNames || []).filter((n) => typeof n === 'string'));
       for (const p of snapshot.players || []) {
@@ -692,7 +966,7 @@ class Game extends EventEmitter {
   /** 진행 중인 스냅샷 저장이 끝날 때까지 기다린다(종료·테스트용). */
   flush() { return this._savePromise; }
 
-  /** 타이머만 멈춘다(프로세스 종료용). 상태는 건드리지 않는다. */
+  /** 타이머만 멈춘다(프로세스 종료용). 상태는 건드리지 않는다. 7.77초 멈추기 제출은 submitStop()이다. */
   stop() { this._cancelTimer(); }
 
   /** 저장소 전체 삭제 때: 게임을 끝내되 스냅샷은 다시 쓰지 않는다. */
@@ -705,4 +979,4 @@ class Game extends EventEmitter {
   }
 }
 
-module.exports = { Game, sanitizeNickname, INTRO_MS, MAX_PLAYERS, SNAPSHOT_MAX_AGE_MS, WATCHDOG_INTERVAL_MS };
+module.exports = { Game, sanitizeNickname, kindOf, INTRO_MS, MAX_PLAYERS, SNAPSHOT_MAX_AGE_MS, WATCHDOG_INTERVAL_MS };

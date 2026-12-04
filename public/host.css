@@ -145,7 +145,7 @@ html:has(.page-host) { font-size: min(1.0417vw, 1.852vh); }
   gap: 1.2rem;
   text-align: center;
 }
-.q-text { font-size: 3.2rem; font-weight: 800; line-height: 1.3; max-width: 78rem; }
+.q-text { font-size: 3.2rem; font-weight: 800; line-height: 1.3; max-width: 78rem; white-space: pre-line; }
 .q-text.long { font-size: 2.3rem; }
 .q-text.xlong { font-size: 1.7rem; }
 .q-text.xxlong { font-size: 1.25rem; line-height: 1.35; }
@@ -336,3 +336,135 @@ html:has(.page-host) { font-size: min(1.0417vw, 1.852vh); }
 .confirm p { font-size: 1.3rem; line-height: 1.5; color: var(--muted); }
 .confirm-actions { display: flex; justify-content: center; gap: 1rem; margin-top: 0.4rem; }
 .confirm-actions .btn { min-width: 12rem; font-size: 1.25rem; }
+
+/* 순위표: 베팅 가위바위보로 잃은 점수 */
+.board .g.neg { color: #ffa093; }
+
+/* ---------- 미니게임 공통 ---------- */
+.mini-wrap { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 1.2rem; }
+.mini-wrap > .hcenter { min-height: 0; }
+.hcenter .mini-title { font-size: 3.6rem; }
+.stop-goal { font-size: 2.2rem; font-weight: 800; color: var(--muted); }
+.stop-goal b { color: var(--gold); font-size: 1.5em; font-variant-numeric: tabular-nums; }
+.q-bar .stop-goal { font-size: 1.5rem; }
+.q-bar .stop-goal b { font-size: 1.3em; }
+
+/* ---------- 7.77초 멈추기 ---------- */
+.stop-live { gap: 1rem; }
+.stop-digits {
+  font-size: 19rem;
+  font-weight: 900;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  text-shadow: 0 0 5rem rgba(242, 195, 91, 0.35);
+}
+.stop-digits.veiled { color: var(--gold); animation: veil-pulse 1.2s ease-in-out infinite alternate; }
+@keyframes veil-pulse { from { opacity: 0.45; } to { opacity: 1; } }
+
+.stop-records {
+  min-height: 0;
+  overflow: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  column-count: var(--cols, 2);
+  column-gap: 1.2rem;
+  column-fill: auto;
+  font-size: var(--fs, 1.4rem);
+}
+.stop-records.single { width: min(58rem, 100%); justify-self: center; }
+.stop-records li {
+  break-inside: avoid;
+  display: grid;
+  grid-template-columns: 2.8em minmax(0, 1fr) 4.6em 4.2em 3.6em;
+  gap: 0.5em;
+  align-items: baseline;
+  padding: 0.25em 0.8em;
+  margin-bottom: 0.25em;
+  border-radius: 0.6em;
+  background: rgba(255, 246, 224, 0.07);
+  font-weight: 700;
+  line-height: 1.3;
+  animation: rise 0.4s ease-out backwards;
+}
+.stop-records li.top { background: rgba(242, 195, 91, 0.22); outline: 1px solid rgba(242, 195, 91, 0.6); }
+.stop-records .r { color: var(--gold); font-variant-numeric: tabular-nums; }
+.stop-records .n { display: flex; align-items: baseline; gap: 0.5em; min-width: 0; }
+.stop-records .n > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stop-records .src { flex: none; padding: 0 0.5em; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); font-size: 0.6em; font-weight: 600; white-space: nowrap; }
+.stop-records .t, .stop-records .e, .stop-records .g { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.stop-records .e { color: var(--muted); }
+.stop-records .e.zero { color: #ffa093; }
+.stop-records .g { color: #8fe0bb; }
+
+/* ---------- 베팅 가위바위보 ---------- */
+.rps-live { gap: 1.6rem; }
+.rps-hands { display: flex; gap: 3.5rem; }
+.rps-hand { display: grid; justify-items: center; gap: 0.4rem; font-size: 1.8rem; }
+.rps-hand .ico { font-size: 9.5rem; line-height: 1.15; animation: bob 1.2s ease-in-out infinite alternate; }
+.rps-hand:nth-child(2) .ico { animation-delay: 0.2s; }
+.rps-hand:nth-child(3) .ico { animation-delay: 0.4s; }
+@keyframes bob { from { translate: 0 0; } to { translate: 0 -1rem; } }
+.rps-rules { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.8rem; font-size: 1.35rem; font-weight: 700; }
+.rps-rules span { padding: 0.35em 1em; border-radius: 999px; background: rgba(255, 246, 224, 0.08); border: 1px solid var(--line); }
+.rps-rules .win { color: #8fe0bb; }
+.rps-rules .lose { color: #ffa093; }
+
+.rps-result { min-height: 0; display: grid; grid-template-columns: 30rem minmax(0, 1fr); gap: 2.4rem; align-items: center; }
+.rps-house { display: flex; flex-direction: column; align-items: center; gap: 1rem; text-align: center; }
+.chant { display: flex; gap: 1.2rem; font-size: 2.8rem; font-weight: 900; color: var(--gold); }
+.chant span { animation: rise 0.35s ease-out backwards; }
+.chant span:nth-child(2) { animation-delay: 0.55s; }
+.chant span:nth-child(3) { animation-delay: 1.1s; }
+.house-hand { display: grid; justify-items: center; gap: 0.6rem; font-size: 2.4rem; animation: pop 0.6s cubic-bezier(0.2, 1.6, 0.4, 1) 1.7s backwards; }
+.house-hand .ico { font-size: 15rem; line-height: 1.15; }
+.rps-stats { min-width: 0; display: grid; gap: 1.4rem; animation: rise 0.5s ease-out 2.4s backwards; }
+.hand-counts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
+.hand-count {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.2rem 1rem;
+  padding: 0.9rem 1.2rem;
+  border-radius: 1.2rem;
+  background: rgba(255, 246, 224, 0.08);
+  border: 0.15rem solid transparent;
+  font-size: 1.5rem;
+}
+.hand-count .ico { grid-row: span 2; font-size: 4rem; line-height: 1.1; }
+.hand-count .cnt { grid-column: 2; font-size: 2.2rem; font-weight: 900; font-variant-numeric: tabular-nums; }
+.hand-count .tag { grid-column: 3; grid-row: 1 / span 2; padding: 0.2em 0.8em; border-radius: 999px; font-weight: 800; font-size: 1.3rem; background: rgba(255, 246, 224, 0.14); }
+.hand-count.win { border-color: var(--pine); }
+.hand-count.win .tag { background: var(--pine); color: #06281b; }
+.hand-count.lose { opacity: 0.6; }
+.hand-count.lose .tag { background: rgba(226, 96, 79, 0.3); color: #ffb5aa; }
+.movers-row { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; align-items: start; }
+.movers { min-width: 0; display: grid; gap: 0.5rem; }
+.movers h3 { margin: 0; font-size: 1.4rem; color: var(--muted); }
+.movers ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
+.movers li {
+  display: grid;
+  grid-template-columns: 2.2rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.4rem 1rem;
+  border-radius: 0.8rem;
+  background: rgba(255, 246, 224, 0.07);
+  font-size: 1.5rem;
+  font-weight: 800;
+}
+.movers .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.movers .d { font-variant-numeric: tabular-nums; }
+.movers.up .d { color: #8fe0bb; }
+.movers.down .d { color: #ffa093; }
+.movers .none { color: var(--muted); font-size: 1.3rem; }
+
+/* 승·패 인원은 서버의 손이 나온 뒤에 보인다. */
+.q-bar .after-house { animation: rise 0.5s ease-out 2.4s backwards; }
+
+.stage.static .q-bar .after-house,
+.stage.static .stop-records li,
+.stage.static .chant span,
+.stage.static .house-hand,
+.stage.static .rps-stats { animation: none; }

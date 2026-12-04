@@ -127,6 +127,17 @@ function attachSockets(io, { game, auth, store, publicOrigin }) {
       return game.answer(socket.data.playerId, { questionIndex: p.questionIndex, choiceId: p.choiceId });
     });
 
+    // 미니게임. 판돈·점수·서버 손은 서버가 정하므로 아래에 적은 필드만 넘긴다.
+    handle('player:stop', (p) => {
+      if (!socket.data.playerId) return { ok: false, error: 'NOT_JOINED' };
+      return game.submitStop(socket.data.playerId, { questionIndex: p.questionIndex, elapsedMs: p.elapsedMs });
+    });
+
+    handle('player:rps', (p) => {
+      if (!socket.data.playerId) return { ok: false, error: 'NOT_JOINED' };
+      return game.submitRps(socket.data.playerId, { questionIndex: p.questionIndex, hand: p.hand, betPct: p.betPct });
+    });
+
     socket.on('disconnect', () => release(socket));
     sendState(socket);
   });

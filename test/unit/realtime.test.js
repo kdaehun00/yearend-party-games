@@ -5,7 +5,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { io: connect } = require('socket.io-client');
-const { startServer, sampleQuiz, findKey } = require('./helpers');
+const { startServer, sampleQuiz, stopItem, rpsItem, findKey } = require('./helpers');
 
 const SECRET_KEYS = ['correctChoiceId', 'counts', 'answerChoiceId', 'answerIndex', 'correct', 'gained'];
 
@@ -400,4 +400,137 @@ test('시간 초과 반복: 일부 답변·끊김·재접속·늦은 입장 조�
     assert.deepEqual(await host.emit('host:end', {}), { ok: true });
     for (const p of players) p.c.socket.close();
   }
+});
+
+// ------------------------------------------------------------------ 미니게임
+
+test('미니게임 소켓: player:stop·player:rps ack와 state, reveal 전에는 결과·서버 손·타인의 선택이 내려가지 않는다', async (t) => {
+  const server = await startServer(t, {});
+  // 목표 1초(진행 6초)짜리 멈추기와 가위바위보
+  await server.store.saveQuiz({ title: '미니', questions: [stopItem('s', 1000), rpsItem('r', 5)] });
+  const { cookie } = await server.login();
+  const host = client(t, server, { role: 'host', cookie });
+  await host.connected();
+  const p1 = client(t, server);
+  const p2 = client(t, server);
+  const guest = client(t, server); // 입장하지 않은 소켓
+  await Promise.all([p1.connected(), p2.connected(), guest.connected()]);
+
+  // 입장 전에는 NOT_JOINED
+  assert.deepEqual(await p1.emit('player:stop', { questionIndex: 0, elapsedMs: 1 }), { ok: false, error: 'NOT_JOINED' });
+  assert.deepEqual(await p1.emit('player:rps', { questionIndex: 0, hand: 'rock', betPct: 0 }), { ok: false, error: 'NOT_JOINED' });
+
+  const created = await host.emit('host:create', {});
+  const j1 = await p1.emit('player:join', { code: created.code, nickname: '철수' });
+  const j2 = await p2.emit('player:join', { code: created.code, nickname: '영희' });
+  await host.waitState((s) => s.phase === 'lobby' && s.playerCount === 2);
+
+  // ---- 7.77 멈추기
+  await host.emit('host:next', {});
+  const intro = await p1.waitState(phase('intro', 0));
+  assert.equal(intro.kind, 'stop');
+  assert.deepEqual(intro.mini, { kind: 'stop', targetMs: 1000 });
+  const open = await p1.waitState(phase('open', 0));
+  assert.equal(open.kind, 'stop');
+  assert.deepEqual(open.mini, { kind: 'stop', targetMs: 1000, hideAfterMs: 2000 });
+  assert.equal(open.durationMs, 6000);
+  assert.deepEqual([open.me.stopped, open.me.canAnswer], [false, true]);
+  assert.equal('question' in open, false);
+  await host.waitState(phase('open', 0));
+
+  assert.deepEqual(await p1.emit('player:answer', { questionIndex: 0, choiceId: 'x' }), { ok: false, error: 'NOT_OPEN' });
+  assert.deepEqual(await p1.emit('player:rps', { questionIndex: 0, hand: 'rock', betPct: 0 }), { ok: false, error: 'NOT_OPEN' });
+  assert.deepEqual(await p1.emit('player:stop', { questionIndex: 0, elapsedMs: 'soon' }), { ok: false, error: 'BAD_INPUT' });
+  assert.deepEqual(await p1.emit('player:stop', 'not-an-object'), { ok: false, error: 'NOT_OPEN' });
+
+  // 서버가 잰 시간에 가까운 값(허용 오차 안)은 그대로 쓰인다. 조작 필드는 무시된다.
+  const elapsed1 = Date.now() - server.game.round.openedAt;
+  assert.deepEqual(await p1.emit('player:stop', { questionIndex: 0, elapsedMs: elapsed1, gained: 5000, score: 5000, source: 'client' }), { ok: true });
+  assert.deepEqual(await p1.emit('player:stop', { questionIndex: 0, elapsedMs: 1000 }), { ok: false, error: 'ALREADY_ANSWERED' });
+
+  // 공개 전: 지금까지 받은 모든 state·이벤트에 결과가 없다.
+  const secret = ['houseHand', 'records', 'movers', 'hands', 'outcomes', 'top', 'recordCount', 'noRecordCount',
+    'elapsedMs', 'errorMs', 'stopRank', 'source', 'stake', 'outcome', 'delta', 'gained', 'hand', 'betPct'];
+  for (const c of [host, p1, p2, guest]) {
+    assert.equal(findKey(c.log, secret), null);
+  }
+
+  // 허용 오차 밖(터무니없이 이른 값)은 거절하지 않고 서버 측정으로 바뀐다. 전원 제출 -> 공개.
+  await new Promise((resolve) => setTimeout(resolve, 30)); // 두 기록이 같은 ms에 찍혀 동률이 되지 않게
+  assert.deepEqual(await p2.emit('player:stop', { questionIndex: 0, elapsedMs: 1000000 }), { ok: true });
+  const hostReveal = await host.waitState(phase('reveal', 0));
+  assert.equal(hostReveal.kind, 'stop');
+  assert.equal(hostReveal.mini.records.length, 2);
+  const rec = Object.fromEntries(hostReveal.mini.records.map((r) => [r.nickname, r]));
+  assert.deepEqual([rec['철수'].elapsedMs, rec['철수'].source, rec['철수'].playerId], [elapsed1, 'client', j1.playerId]);
+  assert.equal(rec['영희'].source, 'server');
+  assert.ok(rec['영희'].elapsedMs >= elapsed1 && rec['영희'].elapsedMs <= 6000);
+  assert.deepEqual(hostReveal.mini.records.map((r) => r.gained), [1000, 100]);
+  const r1 = await p1.waitState(phase('reveal', 0));
+  assert.deepEqual(Object.keys(r1.mini).sort(), ['kind', 'recordCount', 'targetMs', 'top']);
+  assert.equal(r1.me.elapsedMs, elapsed1);
+  assert.equal(r1.me.gained, rec['철수'].gained);
+  assert.equal(r1.me.score, rec['철수'].gained);
+  const guestReveal = await guest.waitState(phase('reveal', 0));
+  assert.equal(findKey(guestReveal, ['mini', 'me', 'records']), null); // 입장하지 않은 소켓에는 공통 필드만
+
+  // ---- 베팅 가위바위보
+  await host.emit('host:next', {});
+  await host.waitState(phase('leaderboard', 0));
+  const before = { [j1.playerId]: server.game.players.get(j1.playerId).score, [j2.playerId]: server.game.players.get(j2.playerId).score };
+  await host.emit('host:next', {});
+  const rpsOpen = await p2.waitState(phase('open', 1));
+  assert.equal(rpsOpen.kind, 'rps');
+  assert.deepEqual(rpsOpen.mini, { kind: 'rps', betOptions: [0, 25, 50, 100], minStake: 300 });
+  assert.deepEqual([rpsOpen.me.hand, rpsOpen.me.betPct, rpsOpen.me.canAnswer], [null, null, true]);
+  await p1.waitState(phase('open', 1));
+
+  assert.deepEqual(await p1.emit('player:stop', { questionIndex: 1, elapsedMs: 10 }), { ok: false, error: 'NOT_OPEN' });
+  assert.deepEqual(await p1.emit('player:rps', { questionIndex: 1, hand: 'gun', betPct: 100 }), { ok: false, error: 'BAD_INPUT' });
+  assert.deepEqual(await p1.emit('player:rps', { questionIndex: 1, hand: 'rock', betPct: 75 }), { ok: false, error: 'BAD_INPUT' });
+  const forged = { questionIndex: 1, hand: 'rock', betPct: 100, stake: 999999, gained: 999999, score: 999999, houseHand: 'scissors' };
+  assert.deepEqual(await p1.emit('player:rps', forged), { ok: true });
+  assert.deepEqual(await p1.emit('player:rps', { questionIndex: 1, hand: 'paper', betPct: 0 }), { ok: false, error: 'ALREADY_ANSWERED' });
+
+  // 새로고침(같은 토큰으로 새 소켓): 본인 선택이 복구된다.
+  const p1b = client(t, server);
+  await p1b.connected();
+  assert.equal((await p1b.emit('player:join', { code: created.code, nickname: '철수', playerToken: j1.playerToken })).playerId, j1.playerId);
+  const resumed = await p1b.waitState((s) => s.phase === 'open' && s.me && s.me.hand);
+  assert.deepEqual([resumed.me.hand, resumed.me.betPct], ['rock', 100]);
+
+  // 공개 전: 서버 손과 결과가 어디에도 없고, 철수의 손·판돈은 철수 본인 소켓에만 있다.
+  // (가위바위보 항목의 intro·open state와 state가 아닌 모든 이벤트를 본다.)
+  const resultKeys = secret.filter((k) => k !== 'hand' && k !== 'betPct');
+  const duringRps = (c) => c.log.filter((e) => e.event !== 'state'
+    || (e.payload.questionIndex === 1 && ['intro', 'open'].includes(e.payload.phase)));
+  for (const c of [host, p2, guest]) {
+    assert.ok(duringRps(c).some((e) => e.event === 'state' && e.payload.phase === 'open'));
+    // 참가자 state의 me.hand·me.betPct는 본인 것이라 키는 있고, 아직 내지 않은 영희는 값이 null이다.
+    assert.equal(findKey(duringRps(c), c === p2 ? resultKeys : secret), null);
+    assert.doesNotMatch(JSON.stringify(duringRps(c)), /rock|paper|scissors/);
+  }
+  assert.equal(findKey([duringRps(p1), duringRps(p1b)], resultKeys), null);
+  assert.equal(server.game.lastMini.kind, 'stop'); // 서버 손은 아직 뽑지도 않았다
+
+  assert.deepEqual(await p2.emit('player:rps', { questionIndex: 1, hand: 'paper', betPct: 0 }), { ok: true });
+  const hr = await host.waitState(phase('reveal', 1));
+  assert.ok(['rock', 'paper', 'scissors'].includes(hr.mini.houseHand));
+  assert.deepEqual(hr.mini.hands, { rock: 1, paper: 1, scissors: 0 });
+  assert.equal(hr.mini.outcomes.none, 0);
+  // 철수: 올인. 조작한 stake·gained가 아니라 서버가 계산한 값으로만 움직인다.
+  const s1 = before[j1.playerId];
+  const stake = Math.max(s1, 300);
+  const expected = { scissors: s1 + stake, paper: Math.max(0, s1 - stake), rock: s1 }[hr.mini.houseHand];
+  assert.equal(server.game.players.get(j1.playerId).score, expected);
+  assert.equal(server.game.players.get(j2.playerId).score, before[j2.playerId]); // 참가만(0%)
+  const mine = await p1b.waitState(phase('reveal', 1));
+  assert.deepEqual([mine.me.hand, mine.me.betPct, mine.me.stake, mine.me.score], ['rock', 100, stake, expected]);
+  assert.equal(mine.mini.houseHand, hr.mini.houseHand);
+  assert.equal(findKey(mine, ['movers', 'hands']), null);
+
+  await host.emit('host:next', {});
+  const board = await host.waitState(phase('leaderboard', 1));
+  assert.equal(board.kind, 'rps');
+  assert.equal(board.ranking.find((r) => r.playerId === j1.playerId).gained, expected - s1);
 });

@@ -2,8 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { sniffImage } = require('../../server/admin');
-const { startServer, fakeImage, sampleQuiz } = require('./helpers');
+const { sniffImage, normalizeQuestionInput, normalizeImportedQuiz } = require('../../server/admin');
+const { startServer, fakeImage, sampleQuiz, stopItem, rpsItem } = require('./helpers');
 
 /** 로그인된 어드민 클라이언트 */
 async function admin(t, options) {
@@ -403,4 +403,176 @@ test('CSP 헤더: HTML 문서를 포함한 모든 응답에 붙고 CSP=off로 �
   // off가 아닌 값은 끄지 않는다.
   const on = await startServer(t, { env: { CSP: '0' } });
   assert.equal((await fetch(`${on.base}/healthz`)).headers.get('content-security-policy'), expected);
+});
+
+// ------------------------------------------------------------------ 미니게임 항목
+
+test('미니게임 항목: 추가·조회·수정·삭제·순서 변경, 저장 형식은 보기 없는 문제 골격', async (t) => {
+  const a = await admin(t);
+  const quizQ = (await a.call('POST', '/api/admin/questions', textQuestion(1))).data;
+  assert.equal('type' in quizQ, false); // 일반 문제의 응답·저장 형식은 그대로
+
+  // stop: targetMs만 받는다. 문구·제한 시간은 서버가 만든다.
+  const stopRes = await a.call('POST', '/api/admin/questions', {
+    type: 'stop', targetMs: 7770, body: { text: '무시되는 문구' }, timeLimitSec: 60, choices: [{ text: 'x' }], answerIndex: 0,
+  });
+  assert.equal(stopRes.status, 201);
+  const stop = stopRes.data;
+  assert.deepEqual(stop, {
+    id: stop.id, type: 'stop', targetMs: 7770,
+    body: { text: '7.77초 멈추기', imageId: null, imageUrl: null },
+    choices: [], answerChoiceId: null, timeLimitSec: 13,
+  });
+  // 기본값
+  const stopDefault = (await a.call('POST', '/api/admin/questions', { type: 'stop' })).data;
+  assert.equal(stopDefault.targetMs, 7770);
+
+  // rps: timeLimitSec만 받는다(기본 20).
+  const rps = (await a.call('POST', '/api/admin/questions', { type: 'rps', timeLimitSec: 15, targetMs: 5000, body: { text: 'x' } })).data;
+  assert.deepEqual(rps, {
+    id: rps.id, type: 'rps',
+    body: { text: '베팅 가위바위보', imageId: null, imageUrl: null },
+    choices: [], answerChoiceId: null, timeLimitSec: 15,
+  });
+  assert.equal((await a.call('POST', '/api/admin/questions', { type: 'rps' })).data.timeLimitSec, 20);
+
+  // 저장소에는 type·targetMs가 든 문제 골격으로 들어간다(이전 버전 서버도 읽을 수 있는 모양).
+  const stored = (await a.store.loadQuiz()).questions;
+  assert.deepEqual(stored[1], stopItem(stop.id, 7770));
+  assert.deepEqual(stored[3], rpsItem(rps.id, 15));
+  assert.equal('type' in stored[0], false);
+
+  // 수정: id 유지, 파생값 다시 계산
+  const edited = await a.call('PUT', `/api/admin/questions/${stop.id}`, { type: 'stop', targetMs: 3140 });
+  assert.equal(edited.status, 200);
+  assert.deepEqual([edited.data.id, edited.data.targetMs, edited.data.body.text, edited.data.timeLimitSec], [stop.id, 3140, '3.14초 멈추기', 9]);
+  const editedRps = await a.call('PUT', `/api/admin/questions/${rps.id}`, { type: 'rps', timeLimitSec: 30 });
+  assert.deepEqual([editedRps.data.id, editedRps.data.timeLimitSec], [rps.id, 30]);
+  // 조회한 항목을 그대로 되돌려 보내도 된다.
+  assert.deepEqual((await a.call('PUT', `/api/admin/questions/${stop.id}`, edited.data)).data, edited.data);
+
+  // 순서 변경·삭제는 일반 문제와 같다.
+  const ids = (await a.call('GET', '/api/admin/quiz')).data.questions.map((q) => q.id);
+  const reordered = await a.call('PUT', '/api/admin/questions/order', { ids: [...ids].reverse() });
+  assert.deepEqual(reordered.data.questions.map((q) => q.type || 'quiz'), ['rps', 'rps', 'stop', 'stop', 'quiz']);
+  assert.equal((await a.call('DELETE', `/api/admin/questions/${stopDefault.id}`)).status, 204);
+  const quiz = (await a.call('GET', '/api/admin/quiz')).data;
+  assert.equal(quiz.questions.length, 4);
+  assert.deepEqual(quiz.questions.find((q) => q.id === stop.id), edited.data);
+});
+
+test('미니게임 항목 입력 검증: 모르는 type, 범위 밖 값, type 변경은 400', async (t) => {
+  const a = await admin(t);
+  const quizQ = (await a.call('POST', '/api/admin/questions', textQuestion(1))).data;
+  const stop = (await a.call('POST', '/api/admin/questions', { type: 'stop' })).data;
+  const rps = (await a.call('POST', '/api/admin/questions', { type: 'rps' })).data;
+  const invalid = [
+    { type: 'dice' }, { type: 'STOP' }, { type: 7 }, { type: '' }, textQuestion(1, { type: 'bingo' }),
+    { type: 'stop', targetMs: 999 }, { type: 'stop', targetMs: 20001 }, { type: 'stop', targetMs: 7770.5 },
+    { type: 'stop', targetMs: '7770' }, { type: 'stop', targetMs: 7.77 },
+    { type: 'rps', timeLimitSec: 4 }, { type: 'rps', timeLimitSec: 61 }, { type: 'rps', timeLimitSec: 10.5 },
+  ];
+  for (const body of invalid) {
+    const res = await a.call('POST', '/api/admin/questions', body);
+    assert.equal(res.status, 400, JSON.stringify(body).slice(0, 80));
+    assert.equal(res.data.error, 'VALIDATION');
+  }
+  // 경계값은 받는다.
+  for (const body of [{ type: 'stop', targetMs: 1000 }, { type: 'stop', targetMs: 20000 }, { type: 'rps', timeLimitSec: 5 }, { type: 'rps', timeLimitSec: 60 }]) {
+    const res = await a.call('POST', '/api/admin/questions', body);
+    assert.equal(res.status, 201, JSON.stringify(body));
+    await a.call('DELETE', `/api/admin/questions/${res.data.id}`);
+  }
+  assert.equal((await a.call('POST', '/api/admin/questions', { type: 'stop', targetMs: 20000 })).data.timeLimitSec, 25);
+
+  // 수정으로 type을 바꿀 수 없다(없는 type = quiz).
+  const changes = [
+    [stop.id, { type: 'rps' }], [stop.id, textQuestion(2)], [stop.id, textQuestion(2, { type: 'quiz' })],
+    [rps.id, { type: 'stop', targetMs: 5000 }], [rps.id, textQuestion(2)],
+    [quizQ.id, { type: 'stop' }], [quizQ.id, { type: 'rps' }],
+  ];
+  for (const [id, body] of changes) {
+    const res = await a.call('PUT', `/api/admin/questions/${id}`, body);
+    assert.equal(res.status, 400, JSON.stringify(body).slice(0, 60));
+    assert.equal(res.data.error, 'VALIDATION');
+  }
+  // 일반 문제는 type 없이도, type: 'quiz'로도 수정된다(저장에는 type을 남기지 않는다).
+  const kept = await a.call('PUT', `/api/admin/questions/${quizQ.id}`, textQuestion(3, { type: 'quiz' }));
+  assert.equal(kept.status, 200);
+  assert.equal('type' in kept.data, false);
+  const stored = (await a.store.loadQuiz()).questions;
+  assert.deepEqual(stored.map((q) => q.type), [undefined, 'stop', 'rps', 'stop']);
+  assert.deepEqual(stored[1], stopItem(stop.id, 7770));
+});
+
+test('미니게임 항목: 내보내기 -> 전체 삭제 -> 가져오기 왕복이 동일하고, 파일의 파생값은 다시 계산한다', async (t) => {
+  const a = await admin(t);
+  await a.call('POST', '/api/admin/questions', textQuestion(1));
+  await a.call('POST', '/api/admin/questions', { type: 'stop', targetMs: 5550 });
+  await a.call('POST', '/api/admin/questions', { type: 'rps', timeLimitSec: 25 });
+  const before = (await a.call('GET', '/api/admin/quiz')).data;
+  const exported = (await a.call('GET', '/api/admin/export')).data;
+  assert.equal(exported.version, 1);
+  assert.deepEqual(exported.quiz.questions.map((q) => [q.type, q.targetMs]), [[undefined, undefined], ['stop', 5550], ['rps', undefined]]);
+
+  assert.equal((await a.call('DELETE', '/api/admin/data')).status, 204);
+  const imported = await a.call('POST', '/api/admin/import', exported);
+  assert.equal(imported.status, 200);
+  assert.deepEqual(imported.data, before);
+  assert.deepEqual((await a.call('GET', '/api/admin/export')).data, exported);
+
+  // 손으로 고친 파일: 문구·보기·제한 시간이 달라도 targetMs에서 다시 만든다.
+  const tampered = JSON.parse(JSON.stringify(exported));
+  Object.assign(tampered.quiz.questions[1], {
+    body: { text: '아무 문구', imageId: null }, timeLimitSec: 60, answerChoiceId: 'zzz',
+    choices: [{ id: 'c1', text: '가', imageId: null }, { id: 'c2', text: '나', imageId: null }],
+  });
+  const fixed = await a.call('POST', '/api/admin/import', tampered);
+  assert.equal(fixed.status, 200);
+  assert.deepEqual(fixed.data, before);
+
+  const invalid = [
+    (q) => { q[1].type = 'dice'; },
+    (q) => { q[1].targetMs = 500; },
+    (q) => { q[2].timeLimitSec = 99; },
+    (q) => { q[2].id = q[1].id; },
+    (q) => { delete q[1].id; },
+  ];
+  for (const breakIt of invalid) {
+    const file = JSON.parse(JSON.stringify(exported));
+    breakIt(file.quiz.questions);
+    assert.equal((await a.call('POST', '/api/admin/import', file)).status, 400);
+  }
+  assert.deepEqual((await a.call('GET', '/api/admin/quiz')).data, before);
+});
+
+test('호환: type 없는 옛 문제 데이터와 옛 내보내기 파일은 바뀌지 않고 읽힌다', async (t) => {
+  const a = await admin(t);
+  // 이 기능이 들어가기 전의 저장 형식(운영 DB의 기존 문제와 같은 모양)
+  const old = sampleQuiz(3, 20);
+  assert.ok(old.questions.every((q) => !('type' in q) && !('targetMs' in q)));
+  const copy = JSON.parse(JSON.stringify(old));
+
+  // 저장소에 그대로 있을 때: 조회·내보내기·게임 생성
+  await a.store.saveQuiz(JSON.parse(JSON.stringify(old)));
+  const listed = (await a.call('GET', '/api/admin/quiz')).data;
+  assert.deepEqual(listed.questions.map((q) => Object.keys(q).sort()), old.questions.map(() => ['answerChoiceId', 'body', 'choices', 'id', 'timeLimitSec']));
+  const exported = (await a.call('GET', '/api/admin/export')).data;
+  assert.deepEqual(exported, { version: 1, quiz: copy, images: [] });
+  assert.equal(a.game.create(await a.store.loadQuiz()).ok, true);
+  assert.deepEqual(a.game.quiz.questions, copy.questions);
+  a.game.end();
+
+  // 옛 내보내기 파일 가져오기: 정리 결과가 입력과 같다(필드가 붙거나 빠지지 않는다).
+  assert.deepEqual(normalizeImportedQuiz(JSON.parse(JSON.stringify(old)), new Set()), copy);
+  const imported = await a.call('POST', '/api/admin/import', { version: 1, quiz: old, images: [] });
+  assert.equal(imported.status, 200);
+  assert.deepEqual(await a.store.loadQuiz(), copy);
+  assert.deepEqual(imported.data, listed);
+
+  // 옛 형식의 문제를 어드민에서 수정해도 type이 붙지 않는다.
+  const q0 = old.questions[0];
+  const edited = normalizeQuestionInput({ body: { text: '고침' }, choices: q0.choices, answerChoiceId: q0.answerChoiceId, timeLimitSec: 20 }, q0, new Set());
+  assert.deepEqual(Object.keys(edited).sort(), ['answerChoiceId', 'body', 'choices', 'id', 'timeLimitSec']);
+  assert.deepEqual(edited.choices, q0.choices);
 });

@@ -230,4 +230,47 @@ input::placeholder, textarea::placeholder { color: rgba(169, 174, 214, 0.6); }
 
 /* mock 막대가 내용을 가리지 않게 */
 .has-mock.page-play #app { padding-bottom: 6.5rem; }
+/* 휴대폰 폭에서는 막대가 여러 줄이 된다. 비워 둔 높이를 넘지 않게 막대 안에서 스크롤한다. */
+.has-mock.page-play .mockbar { max-height: 6.2rem; overflow-y: auto; }
 .has-mock.page-host #app { padding-bottom: 2.6rem; }
+
+/* 문제 미리보기(?preview) 이동 막대 */
+.previewbar {
+  position: fixed;
+  inset: auto 0 0 0;
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0 1.2rem;
+  background: #0a0b20;
+  border-top: 1px solid var(--line);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.previewbar[hidden] { display: none; }
+.previewbar strong { color: var(--gold); margin-right: 0.4rem; }
+.previewbar .grow { flex: 1; }
+.previewbar .pos { min-width: 4.5em; text-align: center; font-variant-numeric: tabular-nums; }
+.previewbar .btn.on { border-color: var(--pine); background: rgba(79, 179, 138, 0.28); }
+
+/*
+ * 진행자 화면: 아래 막대(.host-bottom) 자리에 겹쳐 놓는다. #app 여백은 건드리지 않아
+ * 문제 영역(.stage) 크기가 실제 게임과 같다.
+ */
+.has-preview.page-host .previewbar { height: 4.2rem; font-size: 1rem; }
+.has-preview.page-host .toast { bottom: 5.5rem; }
+
+/* 휴대폰 화면: 한 줄 막대, 그 높이만큼만 아래를 비운다(preview.js 의 PHONE_BAR_PX 와 같은 값). */
+.has-preview.page-play { --previewbar-h: 48px; }
+.has-preview.page-play .previewbar {
+  height: var(--previewbar-h);
+  justify-content: center;
+  padding: 0 0.6rem;
+  font-size: 14px;
+}
+.has-preview.page-play #app { padding-bottom: calc(1.2rem + env(safe-area-inset-bottom) + var(--previewbar-h)); }
+.has-preview.page-play .toast { bottom: calc(4.5rem + var(--previewbar-h)); }
+@media (max-height: 700px) {
+  .has-preview.page-play #app { padding-bottom: calc(0.7rem + env(safe-area-inset-bottom) + var(--previewbar-h)); }
+}

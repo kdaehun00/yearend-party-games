@@ -76,3 +76,19 @@ dialog.editor::backdrop { background: rgba(0, 0, 0, 0.6); }
 .editor-foot { display: flex; gap: 0.6rem; justify-content: flex-end; align-items: center; }
 .editor-foot .form-msg { margin-right: auto; }
 .q-item .thumb.img-missing { font-size: 0.55rem; padding: 0.1rem; }
+
+/* 미니게임 항목 */
+.q-item .type-tag {
+  display: inline-block;
+  margin-right: 0.5rem;
+  padding: 0.05rem 0.55rem;
+  border-radius: 999px;
+  border: 1px solid rgba(242, 195, 91, 0.6);
+  background: rgba(242, 195, 91, 0.14);
+  color: var(--gold);
+  font-size: 0.75rem;
+  font-weight: 700;
+  vertical-align: 0.1em;
+}
+dialog.editor.mini { width: min(32rem, calc(100vw - 2rem)); }
+.mini-notes { margin: 0; padding-left: 1.2rem; display: grid; gap: 0.35rem; color: var(--muted); font-size: 0.9rem; line-height: 1.45; }

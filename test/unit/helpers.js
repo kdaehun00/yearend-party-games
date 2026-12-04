@@ -48,6 +48,23 @@ function sampleQuiz(n = 2, timeLimitSec = 10) {
   };
 }
 
+/** 저장 형식의 미니게임 항목(어드민이 만드는 것과 같은 모양). */
+function stopItem(id = 'stop0', targetMs = 7770) {
+  return {
+    id,
+    type: 'stop',
+    targetMs,
+    body: { text: `${(targetMs / 1000).toFixed(2)}초 멈추기`, imageId: null },
+    choices: [],
+    answerChoiceId: null,
+    timeLimitSec: Math.ceil(targetMs / 1000) + 5,
+  };
+}
+
+function rpsItem(id = 'rps0', timeLimitSec = 20) {
+  return { id, type: 'rps', body: { text: '베팅 가위바위보', imageId: null }, choices: [], answerChoiceId: null, timeLimitSec };
+}
+
 // 형식별 매직 바이트로 시작하는 가짜 이미지 바이트(실제 그림이 아니다).
 function fakeImage(kind = 'png', size = 64) {
   const heads = {
@@ -103,4 +120,4 @@ async function startServer(t, { store, introMs = 30, env = {} } = {}) {
   return { ...server, store: usedStore, base, port, login };
 }
 
-module.exports = { FakeClock, sampleQuiz, fakeImage, findKey, startServer, TEST_PASSWORD };
+module.exports = { FakeClock, sampleQuiz, stopItem, rpsItem, fakeImage, findKey, startServer, TEST_PASSWORD };

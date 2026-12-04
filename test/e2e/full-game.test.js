@@ -26,14 +26,14 @@ const ALLOWED = {
   host: {
     idle: [...COMMON_KEYS, 'code', 'joinUrl'],
     lobby: [...COMMON_KEYS, 'code', 'joinUrl'],
-    intro: [...COMMON_KEYS, 'code', 'joinUrl', 'remainingMs', 'preload'],
-    open: [...COMMON_KEYS, 'code', 'joinUrl', 'question', 'durationMs', 'remainingMs', 'progress'],
+    intro: [...COMMON_KEYS, 'code', 'joinUrl', 'kind', 'remainingMs', 'preload'],
+    open: [...COMMON_KEYS, 'code', 'joinUrl', 'kind', 'question', 'durationMs', 'remainingMs', 'progress'],
   },
   player: {
     idle: [...COMMON_KEYS, 'me'],
     lobby: [...COMMON_KEYS, 'me'],
-    intro: [...COMMON_KEYS, 'me', 'remainingMs', 'preload'],
-    open: [...COMMON_KEYS, 'me', 'question', 'durationMs', 'remainingMs'],
+    intro: [...COMMON_KEYS, 'me', 'kind', 'remainingMs', 'preload'],
+    open: [...COMMON_KEYS, 'me', 'kind', 'question', 'durationMs', 'remainingMs'],
   },
 };
 const ME_KEYS = { idle: ['playerId', 'nickname', 'score'], lobby: ['playerId', 'nickname', 'score'], intro: ['playerId', 'nickname', 'score'], open: ['playerId', 'nickname', 'score', 'answeredChoiceId', 'canAnswer'] };

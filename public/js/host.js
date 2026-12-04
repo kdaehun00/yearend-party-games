@@ -3,6 +3,10 @@ import {
   $, h, MOCK, LABELS, api, loginView, openSocket, emitAck, countdownTo, setBanner, toast,
   imgEl, preloadImages, fmt, confetti, sfx, loadMock, mountMock, guarded, stateSignature,
 } from './common.js';
+import {
+  kindOf, itemNo, recordText, errorText, signedText, secText, createStopClock, runStopwatch, digitPainter,
+  hideAfterOf, targetOf, HANDS, HAND_ORDER, handOf, outcomeOf, betOptionsOf, minStakeOf, betLabel,
+} from './mini.js';
 
 const app = $('#app');
 
@@ -23,6 +27,8 @@ let asking = null; // 화면 안 확인 창: { title, detail, okLabel, event }
 let mockQr = '';
 let tickKey = ''; // 카운트다운 효과음을 이미 낸 "단계:숫자"
 const seenPlayers = new Set(); // 로비에서 새로 들어온 이름만 등장 효과를 준다
+// 7.77초 멈추기의 시작 시각(t0). open state 를 처음 받은 순간 한 번만 잡는다.
+const stopClock = createStopClock();
 
 function stop() {
   stopTimer?.();
@@ -53,11 +59,13 @@ function nextAction(s) {
   switch (s.phase) {
     case 'idle': return { label: '게임 만들기', event: 'host:create' };
     case 'lobby': return { label: '퀴즈 시작', event: 'host:next' };
-    case 'intro': return { label: '곧 문제가 나옵니다', event: null };
-    case 'open': return { label: '답변 받는 중…', event: null };
+    case 'intro':
+      return { label: { stop: '곧 타이머가 시작됩니다', rps: '곧 가위바위보를 시작합니다' }[kindOf(s)] || '곧 문제가 나옵니다', event: null };
+    case 'open':
+      return { label: { stop: '기록 받는 중…', rps: '베팅 받는 중…' }[kindOf(s)] || '답변 받는 중…', event: null };
     case 'reveal': return { label: '순위 보기', event: 'host:next' };
     case 'leaderboard':
-      return { label: s.questionIndex + 1 >= s.questionCount ? '시상식으로' : '다음 문제', event: 'host:next' };
+      return { label: s.questionIndex + 1 >= s.questionCount ? '시상식으로' : kindOf(s) === 'quiz' ? '다음 문제' : '다음으로', event: 'host:next' };
     case 'podium':
       return { label: ['3위 발표', '2위 발표', '1위 발표', '전체 순위 보기'][s.step] || '다음', event: 'host:next' };
     default: return { label: '', event: null };
@@ -149,7 +157,7 @@ function confirmDialog() {
 
 /* ---------- 단계별 화면 ---------- */
 
-const qNo = (s) => `문제 ${(Number(s.questionIndex) || 0) + 1} / ${s.questionCount ?? '?'}`;
+const qNo = itemNo; // 일반 문제는 "문제 N / M", 미니게임 항목은 "미니게임 N / M"
 
 /** state.question 이 없거나 모양이 달라도 그리다 죽지 않게 정리한다. */
 const questionOf = (s) => ({
@@ -159,7 +167,8 @@ const questionOf = (s) => ({
 
 const answeredText = (s) => {
   const pg = (progress && progress.questionIndex === s.questionIndex ? progress : null) || s.progress;
-  return `답변 ${pg?.answered ?? 0} / ${pg?.total ?? playerCount(s)}`;
+  const label = { stop: '멈춤', rps: '제출' }[kindOf(s)] || '답변';
+  return `${label} ${pg?.answered ?? 0} / ${pg?.total ?? playerCount(s)}`;
 };
 
 // 글자 수에 따라 글씨 크기를 줄인다(서버 한도: 문제 500자, 보기 100자).
@@ -188,6 +197,193 @@ function choiceGrid(q, decorate) {
   });
   return grid;
 }
+
+/* ---------- 미니게임 화면 ---------- */
+
+/** 3·2·1 숫자. 같은 숫자에 효과음은 한 번만 낸다(중간에 화면을 다시 그려도 3·2·1 이 모두 울리게). */
+function introNumber(s) {
+  const num = h('div', { class: 'huge-num', text: '3' });
+  let shown = 0;
+  startTimer((left) => {
+    const n = Math.max(1, Math.ceil(left / 1000));
+    if (n === shown) return;
+    shown = n;
+    num.textContent = String(n);
+    const key = `${s.questionIndex}:${n}`;
+    if (key !== tickKey) {
+      tickKey = key;
+      sfx.play('tick');
+    }
+  });
+  return num;
+}
+
+/** 지금 그린 단계가 그대로일 때만 실행한다(연출용 지연 효과음). */
+function later(s, ms, fn) {
+  const key = keyOf(s);
+  setTimeout(() => {
+    if (state && keyOf(state) === key && renderedKey === key) fn();
+  }, ms);
+}
+
+function stopRecords(records) {
+  const n = records.length;
+  const cols = n <= 10 ? 1 : n <= 22 ? 2 : n <= 42 ? 3 : 4;
+  const perCol = Math.max(1, Math.ceil(n / cols));
+  // 한 줄 높이는 글자 크기의 약 2.05배. 목록 높이(약 37rem)에 한 열이 다 들어가게 글자를 줄인다.
+  const fs = Math.max(0.78, Math.min(1.9, 37 / (perCol * 2.05)));
+  const ol = h('ol', { class: `stop-records${cols === 1 ? ' single' : ''}` }, records.map((r) => h('li', { class: r.rank <= 3 ? 'top' : '' },
+    h('span', { class: 'r', text: `${r.rank}위` }),
+    h('span', { class: 'n' },
+      h('span', { text: r.nickname }),
+      r.source === 'server' ? h('span', { class: 'src', title: '참가자 화면의 기록이 허용 범위를 벗어나 서버가 받은 시각으로 계산했습니다.', text: '서버 측정' }) : null),
+    h('span', { class: 't', text: `${recordText(r.elapsedMs)}초` }),
+    h('span', { class: `e${Number(r.errorMs) === 0 ? ' zero' : ''}`, text: errorText(r.errorMs) }),
+    h('span', { class: 'g', text: `+${fmt(r.gained ?? 0)}` }))));
+  ol.style.setProperty('--cols', String(cols));
+  ol.style.setProperty('--fs', `${fs.toFixed(2)}rem`);
+  return ol;
+}
+
+const MINI = {
+  stop: {
+    intro(s) {
+      return h('div', { class: 'fill hcenter' },
+        h('span', { class: 'kicker', text: qNo(s) }),
+        introNumber(s),
+        h('h1', { class: 'mini-title', text: `${secText(targetOf(s.mini))}초에 멈춰라` }),
+        h('p', { class: 'sub', text: '타이머 숫자는 2초 뒤에 가려집니다. 휴대폰의 "멈춰!" 버튼을 준비하세요' }));
+    },
+
+    open(s, fresh) {
+      if (fresh) sfx.play('go');
+      const clock = stopClock.current();
+      const digits = h('div', { class: 'stop-digits', text: '0.00' });
+      const note = h('p', { class: 'sub', text: '숫자가 가려져도 타이머는 계속 갑니다. 한 번만 누를 수 있어요' });
+      if (clock) {
+        // t0 기준으로 그리므로 화면을 다시 그려도 타이머는 처음부터 다시 시작하지 않는다.
+        stopTimer = runStopwatch(clock, hideAfterOf(s.mini), digitPainter(digits), () => {
+          note.textContent = '시간 종료! 기록을 집계합니다';
+        });
+      }
+      return h('div', { class: 'fill mini-wrap' },
+        h('div', { class: 'q-bar' },
+          h('span', { text: qNo(s) }),
+          h('span', { class: 'spacer' }),
+          h('span', { class: 'answered', id: 'answered', text: answeredText(s) })),
+        h('div', { class: 'hcenter stop-live' },
+          h('p', { class: 'stop-goal' }, '목표 ', h('b', { text: secText(targetOf(s.mini)) }), '초'),
+          digits,
+          note));
+    },
+
+    reveal(s, fresh) {
+      if (fresh) sfx.play('reveal');
+      const mini = s.mini || {};
+      const records = Array.isArray(mini.records) ? mini.records.filter(Boolean) : [];
+      const none = Number(mini.noRecordCount) || 0;
+      return h('div', { class: 'fill mini-wrap' },
+        h('div', { class: 'q-bar' },
+          h('span', { text: `${qNo(s)} · 기록 공개` }),
+          h('span', { class: 'stop-goal' }, '목표 ', h('b', { text: recordText(targetOf(mini)) }), '초'),
+          h('span', { class: 'spacer' }),
+          h('span', { class: 'answered', text: `기록 ${records.length}명${none ? ` · 미기록 ${none}명` : ''}` })),
+        records.length
+          ? stopRecords(records)
+          : h('div', { class: 'hcenter' }, h('p', { class: 'sub', text: '기록을 남긴 참가자가 없습니다.' })));
+    },
+  },
+
+  rps: {
+    intro(s) {
+      return h('div', { class: 'fill hcenter' },
+        h('span', { class: 'kicker', text: qNo(s) }),
+        introNumber(s),
+        h('h1', { class: 'mini-title', text: '베팅 가위바위보' }),
+        h('p', { class: 'sub', text: '내 점수를 걸고 서버와 한 판! 휴대폰에서 판돈과 손을 고르세요' }));
+    },
+
+    open(s, fresh) {
+      if (fresh) sfx.play('go');
+      const mini = s.mini || {};
+      const bar = h('i');
+      const timer = h('div', { class: 'timer' }, bar);
+      const secs = h('span', { class: 'secs', text: '' });
+      const duration = s.durationMs || 1;
+      startTimer((left) => {
+        bar.style.transform = `scaleX(${Math.min(1, left / duration)})`;
+        timer.classList.toggle('low', left < 5000);
+        secs.textContent = String(Math.ceil(left / 1000));
+      });
+      return h('div', { class: 'fill mini-wrap' },
+        h('div', { class: 'q-bar' },
+          h('span', { text: qNo(s) }),
+          timer,
+          secs,
+          h('span', { class: 'answered', id: 'answered', text: answeredText(s) })),
+        h('div', { class: 'hcenter rps-live' },
+          h('h1', { class: 'mini-title', text: '베팅 가위바위보' }),
+          h('div', { class: 'rps-hands' }, HAND_ORDER.map((id) => h('div', { class: 'rps-hand' },
+            h('span', { class: 'ico', 'aria-hidden': 'true', text: HANDS[id].icon }),
+            h('b', { text: HANDS[id].label })))),
+          h('p', { class: 'sub', text: '휴대폰에서 판돈과 손을 고르고 "확정"을 누르세요. 확정하면 바꿀 수 없습니다' }),
+          h('div', { class: 'rps-rules' },
+            h('span', { class: 'win', text: '이기면 +판돈' }),
+            h('span', { class: 'lose', text: '지면 -판돈' }),
+            h('span', { text: '비기면 그대로' }),
+            h('span', { text: `판돈 ${betOptionsOf(mini).map(betLabel).join(' · ')} (최소 ${fmt(minStakeOf(mini))}점)` }))));
+    },
+
+    reveal(s, fresh) {
+      const mini = s.mini || {};
+      const house = handOf(mini.houseHand);
+      const hands = mini.hands || {};
+      const o = mini.outcomes || {};
+      const movers = Array.isArray(mini.movers) ? mini.movers.filter(Boolean) : [];
+      const winners = movers.filter((m) => m.delta > 0).sort((a, b) => b.delta - a.delta).slice(0, 5);
+      const losers = movers.filter((m) => m.delta < 0).sort((a, b) => a.delta - b.delta).slice(0, 5);
+      if (fresh) {
+        // "가위… 바위… 보!" 에 맞춰 세 번 울리고 서버의 손이 나올 때 공개음을 낸다.
+        sfx.play('tick');
+        later(s, 550, () => sfx.play('tick'));
+        later(s, 1100, () => sfx.play('tick'));
+        later(s, 1700, () => sfx.play('reveal'));
+      }
+      const moverList = (title, rows, cls) => h('div', { class: `movers ${cls}` },
+        h('h3', { text: title }),
+        rows.length
+          ? h('ol', {}, rows.map((m) => h('li', {},
+            h('span', { class: 'ico', 'aria-hidden': 'true', text: handOf(m.hand)?.icon ?? '' }),
+            h('span', { class: 'n', text: m.nickname }),
+            h('span', { class: 'd', text: signedText(m.delta) }))))
+          : h('p', { class: 'none', text: '없음' }));
+      const OUTCOME_TEXT = { win: '승', lose: '패', tie: '무' };
+      return h('div', { class: 'fill mini-wrap' },
+        h('div', { class: 'q-bar' },
+          h('span', { text: `${qNo(s)} · 결과 공개` }),
+          h('span', { class: 'spacer' }),
+          h('span', { class: 'answered after-house', text: `승 ${o.win ?? 0} · 패 ${o.lose ?? 0} · 무 ${o.tie ?? 0} · 미제출 ${o.none ?? 0}` })),
+        h('div', { class: 'rps-result' },
+          h('div', { class: 'rps-house' },
+            h('div', { class: 'chant', 'aria-hidden': 'true' }, h('span', { text: '가위' }), h('span', { text: '바위' }), h('span', { text: '보!' })),
+            h('div', { class: 'house-hand' },
+              h('span', { class: 'ico', 'aria-hidden': 'true', text: house ? house.icon : '?' }),
+              h('b', { text: house ? `서버는 ${house.label}` : '서버의 손을 받지 못했습니다' }))),
+          h('div', { class: 'rps-stats' },
+            h('div', { class: 'hand-counts' }, HAND_ORDER.map((id) => {
+              const result = outcomeOf(id, mini.houseHand);
+              return h('div', { class: `hand-count ${result || ''}` },
+                h('span', { class: 'ico', 'aria-hidden': 'true', text: HANDS[id].icon }),
+                h('b', { text: HANDS[id].label }),
+                h('span', { class: 'cnt', text: `${Number(hands[id]) || 0}명` }),
+                result ? h('span', { class: 'tag', text: OUTCOME_TEXT[result] }) : null);
+            })),
+            h('div', { class: 'movers-row' },
+              moverList('많이 딴 사람', winners, 'up'),
+              moverList('많이 잃은 사람', losers, 'down')))));
+    },
+  },
+};
 
 const VIEWS = {
   idle() {
@@ -226,6 +422,7 @@ const VIEWS = {
   },
 
   intro(s) {
+    if (kindOf(s) !== 'quiz') return MINI[kindOf(s)].intro(s);
     preloadImages(s.preload);
     const num = h('div', { class: 'huge-num', text: '3' });
     let shown = 0;
@@ -249,6 +446,7 @@ const VIEWS = {
   },
 
   open(s, fresh) {
+    if (kindOf(s) !== 'quiz') return MINI[kindOf(s)].open(s, fresh);
     if (fresh) sfx.play('go');
     const q = questionOf(s);
     const bar = h('i');
@@ -271,6 +469,7 @@ const VIEWS = {
   },
 
   reveal(s, fresh) {
+    if (kindOf(s) !== 'quiz') return MINI[kindOf(s)].reveal(s, fresh);
     if (fresh) sfx.play('reveal');
     const q = questionOf(s);
     const counts = s.counts || {};
@@ -303,7 +502,8 @@ const VIEWS = {
         h('span', { class: 'r', text: `${r.rank}위` }),
         h('span', { class: `d${d > 0 ? ' up' : d < 0 ? ' down' : ''}`, text: d > 0 ? `▲ ${d}` : d < 0 ? `▼ ${-d}` : '-' }),
         h('span', { class: 'n', text: r.nickname }),
-        h('span', { class: 'g', text: r.gained > 0 ? `+${fmt(r.gained)}` : '' }),
+        // 베팅 가위바위보에서는 점수를 잃을 수 있다.
+        h('span', { class: `g${r.gained < 0 ? ' neg' : ''}`, text: r.gained > 0 ? `+${fmt(r.gained)}` : r.gained < 0 ? signedText(r.gained) : '' }),
         h('span', { class: 's', text: fmt(r.score) }));
       li.style.animationDelay = `${(top.length - 1 - i) * 60}ms`;
       return li;
@@ -501,6 +701,8 @@ function onState(s) {
   if (!s || typeof s.phase !== 'string') return;
   const prev = state;
   state = s;
+  // 멈추기 항목의 open state 를 처음 받은 순간에만 t0 를 잡는다. 같은 항목의 state 가 다시 와도 고치지 않는다.
+  const clockStarted = stopClock.sync(s);
   deadline = performance.now() + (Number(s.remainingMs) || 0);
   if (s.phase === 'idle') {
     players = null;
@@ -515,7 +717,7 @@ function onState(s) {
   // 입장·강퇴 때 서버는 같은 단계의 state 를 다시 보낸다. 내용이 그대로면 화면을 다시 그리지 않고
   // (등장 효과·효과음·색종이가 되풀이되지 않게) 참가자 수와 남은 시간만 고친다.
   // 로비는 이름 목록이 바뀌므로 늘 다시 그린다(새 이름에만 등장 효과가 붙는다).
-  const same = prev && s.phase !== 'lobby' && s.phase !== 'idle'
+  const same = prev && !clockStarted && s.phase !== 'lobby' && s.phase !== 'idle'
     && keyOf(s) === renderedKey && stateSignature(s) === renderedSig;
   if (!same) return void render();
   try {

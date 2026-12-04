@@ -92,7 +92,7 @@
 }
 .timer.low > i { background: var(--berry); }
 .q-meta { display: flex; justify-content: space-between; color: var(--muted); font-weight: 700; font-size: 0.9rem; }
-.q-text { font-size: 1.15rem; font-weight: 700; line-height: 1.4; }
+.q-text { font-size: 1.15rem; font-weight: 700; line-height: 1.4; white-space: pre-line; }
 .q-img { width: 100%; max-height: 24vh; object-fit: contain; border-radius: 0.8rem; background: rgba(0, 0, 0, 0.25); }
 
 /*
@@ -260,4 +260,114 @@
   .choices { gap: 0.5rem; }
   .choice { min-height: 3.4rem; padding: 0.55rem 0.9rem; }
   .status-line { font-size: 0.95rem; }
+}
+
+/* ---------- 미니게임: 7.77초 멈추기 ---------- */
+.stop-goal { flex: none; display: flex; align-items: baseline; justify-content: center; gap: 0.6rem; color: var(--muted); font-weight: 700; }
+.stop-goal b { font-size: 1.9rem; color: var(--gold); font-variant-numeric: tabular-nums; }
+.stop-digits {
+  flex: none;
+  text-align: center;
+  font-size: 4.6rem;
+  font-weight: 900;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+.stop-digits.veiled { color: var(--muted); animation: veil-pulse 1.2s ease-in-out infinite alternate; }
+@keyframes veil-pulse { from { opacity: 0.45; } to { opacity: 1; } }
+.stop-pad { flex: 1; min-height: 0; display: grid; place-items: center; }
+.stop-btn {
+  appearance: none;
+  height: min(100%, 17rem);
+  max-width: 100%;
+  aspect-ratio: 1;
+  border: 0.35rem solid rgba(255, 246, 224, 0.85);
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 28%, #f8d27a, var(--gold) 45%, var(--gold-deep));
+  color: #2a1c00;
+  font-size: 2.6rem;
+  font-weight: 900;
+  box-shadow: 0 0.6rem 0 #7d5a12, 0 1.2rem 2.4rem rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.06s ease, box-shadow 0.06s ease;
+}
+.stop-btn:active:not(:disabled) { transform: translateY(0.4rem); box-shadow: 0 0.2rem 0 #7d5a12, 0 0.6rem 1.2rem rgba(0, 0, 0, 0.45); }
+.stop-btn:focus-visible { outline: 3px solid var(--cream); outline-offset: 4px; }
+.stop-btn:disabled {
+  cursor: default;
+  background: rgba(255, 246, 224, 0.08);
+  border-color: var(--line);
+  color: var(--muted);
+  box-shadow: none;
+  transform: translateY(0.4rem);
+}
+.stop-btn.done:disabled { border-color: var(--pine); color: #8fe0bb; background: rgba(79, 179, 138, 0.14); }
+
+/* ---------- 미니게임: 베팅 가위바위보 ---------- */
+.rps-head { flex: none; display: grid; gap: 0.25rem; text-align: center; }
+.rps-head h2 { font-size: 1.3rem; }
+.rps-head p { color: var(--muted); font-size: 0.82rem; line-height: 1.35; }
+.bet-chips { flex: none; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 0.45rem; }
+.bet-chip, .hand-btn {
+  appearance: none;
+  border: 2px solid transparent;
+  border-radius: 0.9rem;
+  background: var(--choice-1);
+  color: var(--cream);
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.08s ease, opacity 0.2s ease;
+}
+.bet-chip { display: grid; gap: 0.1rem; justify-items: center; padding: 0.5rem 0.2rem; min-width: 0; }
+.bet-chip b { font-size: 1.05rem; }
+.bet-chip small { font-size: 0.78rem; color: #d5d8f5; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.hand-row { flex: 1; min-height: 5.5rem; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; }
+.hand-btn { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.3rem; padding: 0.4rem; font-size: 1.05rem; background: var(--choice-2); }
+.hand-btn .ico { font-size: 3.2rem; line-height: 1.1; }
+.bet-chip:active:not(:disabled), .hand-btn:active:not(:disabled) { transform: scale(0.96); }
+.bet-chip:disabled, .hand-btn:disabled { cursor: default; opacity: 0.4; }
+.bet-chip.picked, .hand-btn.picked, .bet-chip.picked:disabled, .hand-btn.picked:disabled {
+  opacity: 1;
+  border-color: var(--gold);
+  box-shadow: 0 0 0 3px rgba(242, 195, 91, 0.3);
+}
+.rps-confirm { flex: none; }
+
+/* ---------- 미니게임 결과 ---------- */
+.mini-result { gap: 0.7rem; }
+.stop-mine { display: grid; gap: 0.2rem; justify-items: center; }
+.stop-mine .lbl { color: var(--muted); font-weight: 700; }
+.stop-mine b { font-size: 3.2rem; line-height: 1.05; font-weight: 900; font-variant-numeric: tabular-nums; }
+.stop-mine .err { font-weight: 700; color: var(--gold); font-variant-numeric: tabular-nums; }
+.rank-list.stop-top li { grid-template-columns: 2.6rem minmax(0, 1fr) auto; }
+.rank-list.stop-top .s { font-size: 0.85rem; }
+.vs-row { display: flex; align-items: center; justify-content: center; gap: 1rem; }
+.vs-side { display: grid; justify-items: center; gap: 0.15rem; min-width: 6.2rem; padding: 0.6rem 0.5rem; border-radius: 1rem; background: rgba(255, 246, 224, 0.07); border: 1px solid var(--line); }
+.vs-side .lbl { color: var(--muted); font-size: 0.85rem; font-weight: 700; }
+.vs-side .ico { font-size: 3.4rem; line-height: 1.15; }
+.vs-row .vs { color: var(--gold); font-weight: 900; letter-spacing: 0.1em; }
+.result-mark.tie { color: var(--gold); }
+.gain.neg { color: #ffa093; }
+.sub.small { font-size: 0.9rem; }
+
+@media (max-height: 700px) {
+  .stop-digits { font-size: 3.8rem; }
+  .stop-goal b { font-size: 1.6rem; }
+  .stop-btn { font-size: 2.2rem; }
+  .rps-head h2 { font-size: 1.15rem; }
+  .bet-chip { padding: 0.4rem 0.2rem; }
+  .hand-btn .ico { font-size: 2.6rem; }
+  .mini-result { gap: 0.5rem; }
+  .mini-result .gain { font-size: 2.8rem; }
+  .mini-result .result-mark { font-size: 2.2rem; }
+  .mini-result .result-mark.late { font-size: 1.6rem; }
+  .stop-mine b { font-size: 2.7rem; }
+  .vs-side .ico { font-size: 2.8rem; }
 }

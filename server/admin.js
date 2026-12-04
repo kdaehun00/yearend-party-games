@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const express = require('express');
 const QRCode = require('qrcode');
 const { isValidImageId } = require('./store');
+const { STOP_TARGET_DEFAULT_MS, STOP_TARGET_MIN_MS, STOP_TARGET_MAX_MS, STOP_EXTRA_MS } = require('./scoring');
 
 const IMAGE_MAX_BYTES = 3 * 1024 * 1024;
 const IMPORT_MAX = '60mb';
@@ -69,12 +70,65 @@ function cleanTimeLimit(value) {
   return value;
 }
 
+// ---- 미니게임 항목
+// 일반 문제와 같은 골격(body, choices, answerChoiceId, timeLimitSec)으로 저장한다. 보기는 비워 두고
+// 문구·제한 시간은 서버가 만든다. 그래서 이미지 정리·미리보기·이전 버전 서버가 이 항목을 만나도 깨지지 않는다.
+const MINI_TYPES = ['stop', 'rps'];
+const RPS_BODY_TEXT = '베팅 가위바위보';
+
+/** 항목 종류. type이 없으면 일반 문제(quiz)다. 모르는 값이면 400. */
+function cleanType(value, label) {
+  if (value == null || value === 'quiz') return 'quiz';
+  if (!MINI_TYPES.includes(value)) throw bad(`${label}의 type은 quiz, stop, rps 중 하나여야 합니다.`);
+  return value;
+}
+
+function cleanTargetMs(value) {
+  if (value == null) return STOP_TARGET_DEFAULT_MS;
+  if (!Number.isInteger(value) || value < STOP_TARGET_MIN_MS || value > STOP_TARGET_MAX_MS) {
+    throw bad(`목표 시간(targetMs)은 ${STOP_TARGET_MIN_MS}~${STOP_TARGET_MAX_MS}의 정수(ms)여야 합니다.`);
+  }
+  return value;
+}
+
+/** 미니게임 항목의 저장 형식. stop은 targetMs만, rps는 timeLimitSec만 입력에서 받는다. */
+function miniQuestion(type, id, input) {
+  if (type === 'stop') {
+    const targetMs = cleanTargetMs(input.targetMs);
+    return {
+      id,
+      type,
+      targetMs,
+      body: { text: `${(targetMs / 1000).toFixed(2)}초 멈추기`, imageId: null },
+      choices: [],
+      answerChoiceId: null,
+      // 실제 진행 시간은 targetMs에서 파생한다. 이 값은 type을 모르는 이전 버전 서버를 위한 것이다.
+      timeLimitSec: Math.ceil(targetMs / 1000) + STOP_EXTRA_MS / 1000,
+    };
+  }
+  return {
+    id,
+    type,
+    body: { text: RPS_BODY_TEXT, imageId: null },
+    choices: [],
+    answerChoiceId: null,
+    timeLimitSec: cleanTimeLimit(input.timeLimitSec),
+  };
+}
+
 /**
  * 어드민 입력(id 없는 Question, 정답은 answerIndex)을 저장 형식으로 바꾼다.
  * 수정일 때 보기에 기존 id가 그대로 오면 유지하고, 없거나 모르는 id면 새로 발급한다.
+ * type이 stop·rps면 미니게임 항목으로 정리한다. 수정으로 type을 바꿀 수는 없다.
  */
 function normalizeQuestionInput(input, existing, imageIds) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw bad('요청 본문이 올바르지 않습니다.');
+  const type = cleanType(input.type, '항목');
+  const existingType = existing && MINI_TYPES.includes(existing.type) ? existing.type : 'quiz';
+  if (existing && type !== existingType) {
+    throw bad('항목의 type은 바꿀 수 없습니다. 지우고 새로 추가하세요.');
+  }
+  if (type !== 'quiz') return miniQuestion(type, existing ? existing.id : newId(8), input);
   const bodyIn = input.body && typeof input.body === 'object' ? input.body : {};
   const body = {
     text: cleanText(bodyIn.text, BODY_TEXT_MAX, '문제 문구'),
@@ -136,6 +190,8 @@ function normalizeImportedQuiz(quiz, imageIds) {
     if (!q || typeof q !== 'object') throw bad(`${label}이(가) 올바르지 않습니다.`);
     if (typeof q.id !== 'string' || !ID_RE.test(q.id) || questionIds.has(q.id)) throw bad(`${label}의 id가 올바르지 않습니다.`);
     questionIds.add(q.id);
+    const type = cleanType(q.type, label);
+    if (type !== 'quiz') return miniQuestion(type, q.id, q);
     const bodyIn = q.body && typeof q.body === 'object' ? q.body : {};
     const body = {
       text: cleanText(bodyIn.text, BODY_TEXT_MAX, `${label} 문구`),
@@ -170,6 +226,18 @@ function referencedImageIds(quiz) {
 
 /** 어드민 응답용: 정답 포함, 이미지마다 imageUrl 추가. */
 function decorateQuestion(q) {
+  if (MINI_TYPES.includes(q.type)) {
+    const mini = {
+      id: q.id,
+      type: q.type,
+      body: { text: q.body.text, imageId: null, imageUrl: null },
+      choices: [],
+      answerChoiceId: null,
+      timeLimitSec: q.timeLimitSec,
+    };
+    if (q.type === 'stop') mini.targetMs = q.targetMs;
+    return mini;
+  }
   return {
     id: q.id,
     body: { text: q.body.text, imageId: q.body.imageId, imageUrl: imageUrl(q.body.imageId) },

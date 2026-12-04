@@ -4,6 +4,8 @@
 export const params = new URLSearchParams(location.search);
 /** `?mock=<phase>` 가 있으면 서버 없이 가짜 state / API 로 동작한다. */
 export const MOCK = params.get('mock');
+/** `?preview=1` 이 있으면 실제 소켓 대신 미리보기 소켓으로 등록된 문제를 넘겨 본다(어드민 전용). */
+export const PREVIEW = params.has('preview');
 export const LABELS = ['A', 'B', 'C', 'D'];
 
 export const $ = (sel, root = document) => root.querySelector(sel);
@@ -80,6 +82,7 @@ export class ApiError extends Error {
 }
 
 export const loadMock = () => import('./mock.js');
+export const loadPreview = () => import('./preview.js');
 
 export async function api(method, path, body) {
   if (MOCK) return (await loadMock()).mockApi(method, path, body);
@@ -162,8 +165,9 @@ function loadScript(src) {
   });
 }
 
-/** role: 'player' | 'host'. mock 이면 가짜 소켓을 돌려준다. */
+/** role: 'player' | 'host'. 미리보기·mock 이면 가짜 소켓을 돌려준다. */
 export async function openSocket(role) {
+  if (PREVIEW) return (await loadPreview()).createPreviewSocket(role);
   if (MOCK) return (await loadMock()).createMockSocket(role);
   if (!window.io) await loadScript('/socket.io/socket.io.js');
   return window.io({ auth: { role } });
@@ -363,7 +367,8 @@ export const sfx = {
     } catch { /* 저장 불가 환경 */ }
   },
   play(name) {
-    if (!this.enabled) return;
+    // 미리보기에서는 소리를 내지 않는다(빠르게 넘겨 볼 때 시끄럽다).
+    if (PREVIEW || !this.enabled) return;
     try {
       audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
       if (audioCtx.state === 'suspended') audioCtx.resume();
@@ -379,8 +384,9 @@ export const sfx = {
   },
 };
 
-/** mock 모드에서 화면 아래 phase 이동 막대를 붙인다. */
+/** mock 모드에서 화면 아래 phase 이동 막대를 붙인다. 미리보기면 그 대신 문제 이동 막대를 붙인다. */
 export async function mountMock(role) {
+  if (PREVIEW && role !== 'admin') return void (await loadPreview()).mountPreviewBar(role);
   if (!MOCK) return;
   (await loadMock()).mountMockBar(role);
 }
