@@ -5,7 +5,7 @@ import {
 } from './common.js';
 import {
   kindOf, itemNo, recordText, errorText, signedText, createStopClock, runStopwatch, digitPainter, HIDDEN_DIGITS,
-  hideAfterOf, targetOf, secText, HANDS, HAND_ORDER, handOf, betOptionsOf, minStakeOf, betLabel, stakePreview,
+  hideAfterOf, targetOf, secText, HANDS, HAND_ORDER, handOf, betOptionsOf, minStakeOf, minStakeNote, betLabel, stakePreview,
 } from './mini.js';
 import { gapInfo, andParticle } from './board.js';
 
@@ -580,14 +580,15 @@ const MINI = {
       const stake = ready ? stakePreview(score, betPct, minStake) : 0;
       const confirmText = submitted ? '제출 완료'
         : !ready ? '판돈과 손을 골라 주세요'
-          : betPct === 0 ? `${HANDS[hand].label} · 점수 안 걸고 확정` : `${HANDS[hand].label} · ${fmt(stake)}점 걸고 확정`;
+          // 판돈이 0이면(참가만, 또는 걸 점수가 없는 0점) "0점 걸고"라고 쓰지 않는다.
+          : betPct === 0 || !stake ? `${HANDS[hand].label} · 점수 안 걸고 확정` : `${HANDS[hand].label} · ${fmt(stake)}점 걸고 확정`;
 
       return [
         h('div', { class: 'q-meta' }, h('span', { text: qNo(s) }), secs),
         timer,
         h('div', { class: 'rps-head' },
           h('h2', { text: '베팅 가위바위보' }),
-          h('p', { text: `이기면 +판돈 · 지면 -판돈 · 비기면 그대로 (최소 판돈 ${fmt(minStake)}점)` })),
+          h('p', { text: `이기면 +판돈 · 지면 -판돈 · 비기면 그대로${minStakeNote(minStake)}` })),
         h('div', { class: 'bet-chips', role: 'group', 'aria-label': '판돈' }, chips),
         h('div', { class: 'hand-row', role: 'group', 'aria-label': '낼 손' }, hands),
         h('button', {

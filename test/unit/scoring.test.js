@@ -2,6 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const scoring = require('../../server/scoring');
 
 const {
@@ -71,40 +73,83 @@ test('순위: 공동 순위 없이 1..n, 입력은 바꾸지 않는다', () => {
 
 test('미니게임 상수: 판돈 선택지, 최소 판돈, 7.77 배점 범위', () => {
   assert.deepEqual(RPS_BET_OPTIONS, [0, 25, 50, 100]);
-  assert.equal(RPS_MIN_STAKE, 300);
-  assert.equal(STOP_MAX_SCORE, 1000);
-  assert.equal(STOP_MIN_SCORE, 100);
+  // 규칙을 조정하면 여기 세 값만 고친다. 아래 테스트는 상수로 기대값을 계산한다.
+  assert.equal(RPS_MIN_STAKE, 0);
+  assert.equal(STOP_MAX_SCORE, 600);
+  assert.equal(STOP_MIN_SCORE, 300);
+  assert.ok(STOP_MAX_SCORE >= STOP_MIN_SCORE && STOP_MIN_SCORE >= 0);
+  assert.ok(Number.isInteger(RPS_MIN_STAKE) && RPS_MIN_STAKE >= 0);
   assert.equal(scoring.STOP_TARGET_DEFAULT_MS, 7770);
   assert.equal(scoring.STOP_EXTRA_MS, 5000);
   assert.equal(scoring.STOP_HIDE_AFTER_MS, 2000);
 });
 
+test('미니게임 상수: 화면 쪽에 따로 적어 둔 값(어드민 안내, mock, 미리보기)이 서버 상수와 같다', () => {
+  // 이 파일들은 서버 state를 받지 않아 같은 값을 따로 적어 둔다. 서버 상수를 바꾸면 여기서 걸린다.
+  const read = (name) => fs.readFileSync(path.join(__dirname, '..', '..', 'public', 'js', name), 'utf8');
+  const constOf = (source, name) => {
+    const m = source.match(new RegExp(`^const ${name} = (\\d+);`, 'm'));
+    return m ? Number(m[1]) : null;
+  };
+  const expected = { RPS_MIN_STAKE, STOP_MAX_SCORE, STOP_MIN_SCORE };
+  for (const [file, names] of [
+    ['admin.js', ['RPS_MIN_STAKE', 'STOP_MAX_SCORE', 'STOP_MIN_SCORE']],
+    ['mock.js', ['RPS_MIN_STAKE', 'STOP_MAX_SCORE', 'STOP_MIN_SCORE']],
+    ['preview.js', ['RPS_MIN_STAKE']],
+  ]) {
+    const source = read(file);
+    for (const name of names) assert.equal(constOf(source, name), expected[name], `public/js/${file}의 ${name}`);
+  }
+  // 서버가 값을 주지 않을 때 화면이 쓰는 최소 판돈 대체값
+  assert.match(read('mini.js'), new RegExp(`minStakeOf = .*: ${RPS_MIN_STAKE}\\);`));
+});
+
 const stopOf = (list, targetMs = 7770) => stopResults(list.map(([id, elapsedMs]) => ({ id, elapsedMs })), targetMs)
   .map((r) => [r.id, r.rank, r.gained, r.errorMs]);
 
-test('7.77 배점: 오차 절댓값 순으로 1위 1000, 꼴찌 100, 사이는 선형', () => {
+/** 기록자 n명 중 rank위의 점수(상수로 계산). */
+const MAX = STOP_MAX_SCORE;
+const MIN = STOP_MIN_SCORE;
+const pts = (rank, n) => (n <= 1 ? MAX : Math.round(MAX - (MAX - MIN) * (rank - 1) / (n - 1)));
+
+test('7.77 배점: 오차 절댓값 순으로 1위 MAX, 꼴찌 MIN, 사이는 선형', () => {
   assert.deepEqual(stopOf([['a', 9000], ['b', 7812], ['c', 7700], ['d', 7770]]), [
-    ['d', 1, 1000, 0], ['b', 2, 700, 42], ['c', 3, 400, -70], ['a', 4, 100, 1230],
+    ['d', 1, MAX, 0], ['b', 2, pts(2, 4), 42], ['c', 3, pts(3, 4), -70], ['a', 4, MIN, 1230],
   ]);
-  // 반올림: N=8이면 2위는 1000 - 900/7 = 871.43 -> 871
+  // 반올림: N=8이면 2위는 MAX - (MAX - MIN)/7 을 반올림한 값
   const eight = stopOf(Array.from({ length: 8 }, (_, i) => [`p${i}`, 7770 + i]));
-  assert.deepEqual(eight.map((r) => r[2]), [1000, 871, 743, 614, 486, 357, 229, 100]);
+  assert.deepEqual(eight.map((r) => r[2]), [1, 2, 3, 4, 5, 6, 7, 8].map((rank) => pts(rank, 8)));
+  // 점수는 순위가 내려갈수록 줄고(같을 수는 있다) 모두 정수이며 [MIN, MAX] 안이다
+  eight.forEach((r, i) => {
+    assert.ok(Number.isInteger(r[2]) && r[2] >= MIN && r[2] <= MAX);
+    if (i > 0) assert.ok(r[2] <= eight[i - 1][2]);
+  });
 });
 
-test('7.77 배점: 기록자가 1명이면 1000, 0명이면 빈 배열, 2명이면 1000과 100', () => {
-  assert.deepEqual(stopOf([['a', 12000]]), [['a', 1, 1000, 4230]]);
+test('7.77 배점: 현재 값(600~300)으로 계산한 실제 점수', () => {
+  // 상수를 바꾸면 이 표도 같이 고친다(공식이 의도한 숫자를 내는지 눈으로 확인하는 용도).
+  const gainedOf = (n) => stopOf(Array.from({ length: n }, (_, i) => [`p${i}`, 7770 + i])).map((r) => r[2]);
+  assert.deepEqual(gainedOf(1), [600]);
+  assert.deepEqual(gainedOf(2), [600, 300]);
+  assert.deepEqual(gainedOf(4), [600, 500, 400, 300]);
+  assert.deepEqual(gainedOf(5), [600, 525, 450, 375, 300]);
+  assert.deepEqual(gainedOf(8), [600, 557, 514, 471, 429, 386, 343, 300]);
+});
+
+test('7.77 배점: 기록자가 1명이면 MAX, 0명이면 빈 배열, 2명이면 MAX와 MIN', () => {
+  assert.deepEqual(stopOf([['a', 12000]]), [['a', 1, MAX, 4230]]);
   assert.deepEqual(stopOf([]), []);
-  assert.deepEqual(stopOf([['a', 7000], ['b', 7771]]).map((r) => [r[0], r[2]]), [['b', 1000], ['a', 100]]);
+  assert.deepEqual(stopOf([['a', 7000], ['b', 7771]]).map((r) => [r[0], r[2]]), [['b', MAX], ['a', MIN]]);
 });
 
 test('7.77 배점: 오차가 같으면(이르든 늦든) 같은 순위·같은 점수, 다음 순위는 건너뛴다', () => {
   assert.deepEqual(stopOf([['a', 7700], ['b', 7840], ['c', 7780], ['d', 9500]]), [
-    ['c', 1, 1000, 10], ['a', 2, 700, -70], ['b', 2, 700, 70], ['d', 4, 100, 1730],
+    ['c', 1, MAX, 10], ['a', 2, pts(2, 4), -70], ['b', 2, pts(2, 4), 70], ['d', 4, MIN, 1730],
   ]);
-  // 전원 동률이면 전원 1위 1000점
-  assert.deepEqual(stopOf([['a', 7771], ['b', 7769], ['c', 7771]]).map((r) => [r[1], r[2]]), [[1, 1000], [1, 1000], [1, 1000]]);
-  // 공동 1위 둘 다음은 3위(꼴찌) 100점
-  assert.deepEqual(stopOf([['a', 7770], ['b', 7770], ['c', 8000]]).map((r) => [r[1], r[2]]), [[1, 1000], [1, 1000], [3, 100]]);
+  // 전원 동률이면 전원 1위 MAX
+  assert.deepEqual(stopOf([['a', 7771], ['b', 7769], ['c', 7771]]).map((r) => [r[1], r[2]]), [[1, MAX], [1, MAX], [1, MAX]]);
+  // 공동 1위 둘 다음은 3위(꼴찌) MIN
+  assert.deepEqual(stopOf([['a', 7770], ['b', 7770], ['c', 8000]]).map((r) => [r[1], r[2]]), [[1, MAX], [1, MAX], [3, MIN]]);
 });
 
 test('7.77 배점: 입력을 바꾸지 않고 추가 필드는 그대로 실어 준다', () => {
@@ -142,17 +187,39 @@ test('7.77 허용 오차 상수: 이른 쪽 100ms, 늦는 쪽 400ms(F-1: 값 조
   assert.equal(LATE, 400);
 });
 
-test('가위바위보 판돈: 0%는 0, 그 외는 max(floor(점수 × %), 300)', () => {
+test('가위바위보 판돈: 0%는 0, 그 외는 max(floor(점수 × %), 최소 판돈)', () => {
+  const atLeast = (n) => Math.max(n, RPS_MIN_STAKE);
   assert.equal(rpsStake(4000, 0), 0);
   assert.equal(rpsStake(0, 0), 0);
-  assert.equal(rpsStake(4000, 25), 1000);
-  assert.equal(rpsStake(4000, 50), 2000);
-  assert.equal(rpsStake(4000, 100), 4000);
-  assert.equal(rpsStake(1333, 25), 333); // floor(333.25)
-  assert.equal(rpsStake(1199, 25), 300); // floor(299.75) = 299 -> 최소 판돈
-  assert.equal(rpsStake(1000, 25), 300);
-  assert.equal(rpsStake(0, 100), 300);
-  assert.equal(rpsStake(100, 100), 300);
+  assert.equal(rpsStake(4000, 25), atLeast(1000));
+  assert.equal(rpsStake(4000, 50), atLeast(2000));
+  assert.equal(rpsStake(4000, 100), atLeast(4000));
+  assert.equal(rpsStake(1333, 25), atLeast(333)); // floor(333.25)
+  assert.equal(rpsStake(1199, 25), atLeast(299)); // floor(299.75)
+  assert.equal(rpsStake(1000, 25), atLeast(250));
+  assert.equal(rpsStake(0, 100), atLeast(0));
+  assert.equal(rpsStake(100, 100), atLeast(100));
+  assert.equal(rpsStake(-50, 100), atLeast(0)); // 음수 점수는 0으로 본다
+});
+
+test('가위바위보 판돈: 최소 판돈이 0인 현재 규칙에서는 내 점수 비례로만 정해진다(100점으로 300점을 걸 수 없다)', () => {
+  assert.equal(RPS_MIN_STAKE, 0);
+  assert.deepEqual([25, 50, 100].map((pct) => rpsStake(100, pct)), [25, 50, 100]);
+  assert.deepEqual([25, 50, 100].map((pct) => rpsStake(0, pct)), [0, 0, 0]);
+  assert.deepEqual([25, 50, 100].map((pct) => rpsStake(3, pct)), [0, 1, 3]); // 내림
+  for (const score of [0, 1, 99, 100, 299, 300, 1234, 9999]) {
+    for (const pct of RPS_BET_OPTIONS) {
+      const stake = rpsStake(score, pct);
+      assert.equal(stake, Math.floor(score * pct / 100));
+      assert.ok(stake <= score, `판돈 ${stake} > 점수 ${score}`);
+    }
+  }
+  // 0점: 이겨도 져도 변동 없음
+  assert.equal(rpsDelta(0, rpsStake(0, 100), 'win'), 0);
+  assert.equal(rpsDelta(0, rpsStake(0, 100), 'lose'), 0);
+  // 100점 올인: 이기면 +100, 지면 -100
+  assert.equal(rpsDelta(100, rpsStake(100, 100), 'win'), 100);
+  assert.equal(rpsDelta(100, rpsStake(100, 100), 'lose'), -100);
 });
 
 test('가위바위보 승부: 바위 > 가위 > 보 > 바위', () => {

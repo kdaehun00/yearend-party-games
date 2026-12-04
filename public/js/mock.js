@@ -65,7 +65,9 @@ const QUIZ = {
 
 const kindOfQ = (q) => (q?.type === 'stop' || q?.type === 'rps' ? q.type : 'quiz');
 const RPS_BET_OPTIONS = [0, 25, 50, 100];
-const RPS_MIN_STAKE = 300;
+const RPS_MIN_STAKE = 0;
+const STOP_MAX_SCORE = 600;
+const STOP_MIN_SCORE = 300;
 const STOP_EXTRA_MS = 5000;
 // 시뮬레이션으로 정답 공개에 들어오면 이 시간 뒤 순위표로 넘긴다(서버의 REVEAL_AUTO_MS 기본값과 같다).
 // 주소로 고른 정적 화면(mock=reveal 등)은 넘기지 않는다.
@@ -169,7 +171,7 @@ export function createMockSocket(role) {
   const question = () => QUIZ.questions[sim.qi];
   const openMs = (q) => (kindOfQ(q) === 'stop' ? q.targetMs + STOP_EXTRA_MS : FAST ? 2000 : q.timeLimitSec * 1000);
 
-  /** 7.77초 멈추기 결과(서버 scoring.stopResults 와 같은 규칙: 오차 절댓값 순, 동률은 같은 순위, 1000~100점). */
+  /** 7.77초 멈추기 결과(서버 scoring.stopResults 와 같은 규칙: 오차 절댓값 순, 동률은 같은 순위, STOP_MAX_SCORE~STOP_MIN_SCORE점). */
   function stopResult(q) {
     const mine = role === 'player' ? me() : null;
     const entries = [];
@@ -191,7 +193,7 @@ export function createMockSocket(role) {
     entries.forEach((e, i) => {
       const tied = i > 0 && Math.abs(entries[i - 1].errorMs) === Math.abs(e.errorMs);
       e.rank = tied ? entries[i - 1].rank : i + 1;
-      e.gained = n === 1 ? 1000 : Math.round(1000 - (900 * (e.rank - 1)) / (n - 1));
+      e.gained = n === 1 ? STOP_MAX_SCORE : Math.round(STOP_MAX_SCORE - ((STOP_MAX_SCORE - STOP_MIN_SCORE) * (e.rank - 1)) / (n - 1));
     });
     return { entries, none, mine: entries.find((e) => e.p === mine) || null };
   }

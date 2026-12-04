@@ -6,6 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { io: connect } = require('socket.io-client');
 const { startServer, sampleQuiz, stopItem, rpsItem, findKey } = require('./helpers');
+const { STOP_MAX_SCORE, STOP_MIN_SCORE, RPS_MIN_STAKE, rpsStake } = require('../../server/scoring');
 
 const SECRET_KEYS = ['correctChoiceId', 'counts', 'answerChoiceId', 'answerIndex', 'correct', 'gained'];
 
@@ -465,7 +466,7 @@ test('미니게임 소켓: player:stop·player:rps ack와 state, reveal 전에�
   assert.deepEqual([rec['철수'].elapsedMs, rec['철수'].source, rec['철수'].playerId], [elapsed1, 'client', j1.playerId]);
   assert.equal(rec['영희'].source, 'server');
   assert.ok(rec['영희'].elapsedMs >= elapsed1 && rec['영희'].elapsedMs <= 6000);
-  assert.deepEqual(hostReveal.mini.records.map((r) => r.gained), [1000, 100]);
+  assert.deepEqual(hostReveal.mini.records.map((r) => r.gained), [STOP_MAX_SCORE, STOP_MIN_SCORE]);
   const r1 = await p1.waitState(phase('reveal', 0));
   assert.deepEqual(Object.keys(r1.mini).sort(), ['kind', 'recordCount', 'targetMs', 'top']);
   assert.equal(r1.me.elapsedMs, elapsed1);
@@ -481,7 +482,7 @@ test('미니게임 소켓: player:stop·player:rps ack와 state, reveal 전에�
   await host.emit('host:next', {});
   const rpsOpen = await p2.waitState(phase('open', 1));
   assert.equal(rpsOpen.kind, 'rps');
-  assert.deepEqual(rpsOpen.mini, { kind: 'rps', betOptions: [0, 25, 50, 100], minStake: 300 });
+  assert.deepEqual(rpsOpen.mini, { kind: 'rps', betOptions: [0, 25, 50, 100], minStake: RPS_MIN_STAKE });
   assert.deepEqual([rpsOpen.me.hand, rpsOpen.me.betPct, rpsOpen.me.canAnswer], [null, null, true]);
   await p1.waitState(phase('open', 1));
 
@@ -520,7 +521,7 @@ test('미니게임 소켓: player:stop·player:rps ack와 state, reveal 전에�
   assert.equal(hr.mini.outcomes.none, 0);
   // 철수: 올인. 조작한 stake·gained가 아니라 서버가 계산한 값으로만 움직인다.
   const s1 = before[j1.playerId];
-  const stake = Math.max(s1, 300);
+  const stake = rpsStake(s1, 100);
   const expected = { scissors: s1 + stake, paper: Math.max(0, s1 - stake), rock: s1 }[hr.mini.houseHand];
   assert.equal(server.game.players.get(j1.playerId).score, expected);
   assert.equal(server.game.players.get(j2.playerId).score, before[j2.playerId]); // 참가만(0%)

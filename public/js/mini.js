@@ -128,7 +128,10 @@ export const betOptionsOf = (mini) => {
   const list = Array.isArray(mini?.betOptions) ? mini.betOptions.map(Number).filter((n) => Number.isFinite(n) && n >= 0 && n <= 100) : [];
   return list.length ? list : [0, 25, 50, 100];
 };
-export const minStakeOf = (mini) => (Number(mini?.minStake) >= 0 ? Number(mini.minStake) : 300);
+/** 0%가 아닌 판돈의 최소값. 0이면 최소 판돈이 없는 규칙이다(판돈은 점수 비례로만 정해지고 화면에도 드러내지 않는다). */
+export const minStakeOf = (mini) => (Number(mini?.minStake) >= 0 ? Number(mini.minStake) : 0);
+/** 규칙 안내 뒤에 붙이는 최소 판돈 문구. 최소 판돈이 0이면 빈 문자열. label 예: '최소 판돈', '최소' */
+export const minStakeNote = (minStake, label = '최소 판돈') => (minStake > 0 ? ` (${label} ${fmt(minStake)}점)` : '');
 
 export const betLabel = (pct) => (pct === 0 ? '참가만' : pct === 100 ? '올인' : `${pct}%`);
 

@@ -31,7 +31,7 @@ const STOP_HIDE_AFTER_MS = 2000;
 const STOP_INTRO_MS = 3000;
 const STOP_REST_MS = 3000; // 시간 종료 화면을 보여 준 뒤 다시 시작하기까지
 const RPS_BET_OPTIONS = [0, 25, 50, 100];
-const RPS_MIN_STAKE = 300;
+const RPS_MIN_STAKE = 0;
 const RPS_SAMPLE_SCORE = 1200; // 판돈 예시가 보이도록 넣는 가짜 점수
 const notify = () => watchers.forEach((fn) => fn());
 

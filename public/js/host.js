@@ -5,7 +5,7 @@ import {
 } from './common.js';
 import {
   kindOf, itemNo, recordText, errorText, signedText, secText, createStopClock, runStopwatch, digitPainter,
-  hideAfterOf, targetOf, HANDS, HAND_ORDER, handOf, outcomeOf, betOptionsOf, minStakeOf, betLabel,
+  hideAfterOf, targetOf, HANDS, HAND_ORDER, handOf, outcomeOf, betOptionsOf, minStakeOf, minStakeNote, betLabel,
 } from './mini.js';
 import { planBoard } from './board.js';
 
@@ -555,7 +555,7 @@ const MINI = {
             h('span', { class: 'win', text: '이기면 +판돈' }),
             h('span', { class: 'lose', text: '지면 -판돈' }),
             h('span', { text: '비기면 그대로' }),
-            h('span', { text: `판돈 ${betOptionsOf(mini).map(betLabel).join(' · ')} (최소 ${fmt(minStakeOf(mini))}점)` }))));
+            h('span', { text: `판돈 ${betOptionsOf(mini).map(betLabel).join(' · ')}${minStakeNote(minStakeOf(mini), '최소')}` }))));
     },
 
     reveal(s, fresh) {

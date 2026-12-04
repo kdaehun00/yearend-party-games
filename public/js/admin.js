@@ -49,9 +49,9 @@ function summaryOf(q) {
   const type = typeOf(q);
   if (type === 'stop') {
     const targetMs = Number(q.targetMs) || STOP_DEFAULT_MS;
-    return `목표 ${(targetMs / 1000).toFixed(2)}초 · 가까울수록 고득점 (1,000~100점) · 최대 ${((targetMs + 5000) / 1000).toFixed(2)}초`;
+    return `목표 ${(targetMs / 1000).toFixed(2)}초 · 가까울수록 고득점 (${STOP_SCORE_TEXT}점) · 최대 ${((targetMs + 5000) / 1000).toFixed(2)}초`;
   }
-  if (type === 'rps') return `판돈 참가만·25%·50%·올인 (최소 300점) · ${q.timeLimitSec}초`;
+  if (type === 'rps') return `판돈 참가만·25%·50%·올인${RPS_MIN_STAKE > 0 ? ` (최소 ${RPS_MIN_STAKE.toLocaleString('ko-KR')}점)` : ''} · ${q.timeLimitSec}초`;
   const choices = Array.isArray(q.choices) ? q.choices : [];
   return quizSummary({ ...q, choices });
 }
@@ -495,6 +495,11 @@ const typeOf = (q) => (q?.type === 'stop' || q?.type === 'rps' ? q.type : 'quiz'
 const STOP_MIN_MS = 1000;
 const STOP_MAX_MS = 20000;
 const STOP_DEFAULT_MS = 7770;
+// 안내 문구에 쓰는 배점·최소 판돈. server/scoring.js 의 STOP_MAX_SCORE·STOP_MIN_SCORE·RPS_MIN_STAKE 와 같아야 한다.
+const STOP_MAX_SCORE = 600;
+const STOP_MIN_SCORE = 300;
+const RPS_MIN_STAKE = 0; // 0이면 최소 판돈 안내를 표시하지 않는다
+const STOP_SCORE_TEXT = `${STOP_MAX_SCORE.toLocaleString('ko-KR')}~${STOP_MIN_SCORE.toLocaleString('ko-KR')}`;
 
 /** 미니게임 추가·수정 대화상자. 유형은 만들 때 정해지고 수정으로 바꿀 수 없다. */
 function openMiniEditor(type, q) {
@@ -572,12 +577,12 @@ function openMiniEditor(type, q) {
     const notes = type === 'stop'
       ? [
         '3·2·1 뒤에 모든 화면에서 타이머가 동시에 시작되고, 숫자는 2초 뒤에 가려집니다.',
-        '목표 시간에 가깝게 멈춘 순서로 1,000~100점을 받습니다. 누르지 않으면 0점입니다.',
+        `목표 시간에 가깝게 멈춘 순서로 ${STOP_SCORE_TEXT}점을 받습니다. 누르지 않으면 0점입니다.`,
         '목표 시간에서 5초가 지나면 자동으로 마감됩니다.',
       ]
       : [
         '참가자가 판돈(참가만·25%·50%·올인)과 손을 골라 서버와 한 판 겨룹니다.',
-        '이기면 판돈만큼 얻고, 지면 판돈만큼 잃고, 비기면 그대로입니다. 최소 판돈은 300점입니다.',
+        `이기면 판돈만큼 얻고, 지면 판돈만큼 잃고, 비기면 그대로입니다.${RPS_MIN_STAKE > 0 ? ` 최소 판돈은 ${RPS_MIN_STAKE.toLocaleString('ko-KR')}점입니다.` : ' 판돈은 현재 점수의 비율로 정해지며 0점이면 변동이 없습니다.'}`,
         '한 항목이 한 판입니다. 여러 판을 하려면 항목을 여러 개 추가하세요.',
       ];
     const form = h('form', {

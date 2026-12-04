@@ -4,7 +4,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { Game, sanitizeNickname } = require('../../server/game');
 const { createMemoryStore } = require('../../server/store');
-const { STOP_TOLERANCE_LATE_MS } = require('../../server/scoring');
+const {
+  STOP_TOLERANCE_LATE_MS, STOP_MAX_SCORE: STOP_MAX, STOP_MIN_SCORE: STOP_MIN, RPS_MIN_STAKE, rpsStake,
+} = require('../../server/scoring');
 const { FakeClock, sampleQuiz, stopItem, rpsItem, findKey } = require('./helpers');
 
 function setup({ questions = 2, timeLimitSec = 10, store = createMemoryStore() } = {}) {
@@ -30,6 +32,9 @@ function openFirst(ctx) {
   ctx.clock.advance(3000);
   assert.equal(ctx.game.phase, 'open');
 }
+
+/** 7.77 멈추기: 기록자 n명 중 rank위의 점수. 배점 상수를 바꿔도 테스트가 따라가도록 상수로 계산한다. */
+const stopPts = (rank, n) => (n <= 1 ? STOP_MAX : Math.round(STOP_MAX - (STOP_MAX - STOP_MIN) * (rank - 1) / (n - 1)));
 
 const host = { role: 'host', origin: 'https://example.test' };
 const asPlayer = (playerId) => ({ role: 'player', playerId });
@@ -1060,10 +1065,10 @@ test('7.77 멈추기: 가까운 순 배점, 동률, 허용 오차 밖은 서버 
     kind: 'stop',
     targetMs: 7770,
     records: [
-      { rank: 1, playerId: c.playerId, nickname: '다', elapsedMs: 7780, errorMs: 10, gained: 1000, source: 'client', lagMs: 220 },
-      { rank: 2, playerId: a.playerId, nickname: '가', elapsedMs: 7700, errorMs: -70, gained: 700, source: 'client', lagMs: 0 },
-      { rank: 2, playerId: b.playerId, nickname: '나', elapsedMs: 7840, errorMs: 70, gained: 700, source: 'client', lagMs: -40 },
-      { rank: 4, playerId: d.playerId, nickname: '라', elapsedMs: 9500, errorMs: 1730, gained: 100, source: 'server', lagMs: 0 },
+      { rank: 1, playerId: c.playerId, nickname: '다', elapsedMs: 7780, errorMs: 10, gained: STOP_MAX, source: 'client', lagMs: 220 },
+      { rank: 2, playerId: a.playerId, nickname: '가', elapsedMs: 7700, errorMs: -70, gained: stopPts(2, 4), source: 'client', lagMs: 0 },
+      { rank: 2, playerId: b.playerId, nickname: '나', elapsedMs: 7840, errorMs: 70, gained: stopPts(2, 4), source: 'client', lagMs: -40 },
+      { rank: 4, playerId: d.playerId, nickname: '라', elapsedMs: 9500, errorMs: 1730, gained: STOP_MIN, source: 'server', lagMs: 0 },
     ],
     noRecordCount: 2,
   });
@@ -1087,12 +1092,12 @@ test('7.77 멈추기: 가까운 순 배점, 동률, 허용 오차 밖은 서버 
   }
   assert.equal(findKey(game.serialize().players, ['lagMs']), null);
   assert.deepEqual(pa.me, {
-    playerId: a.playerId, nickname: '가', score: 700,
-    elapsedMs: 7700, errorMs: -70, stopRank: 2, gained: 700, rank: 2, canAnswer: true,
+    playerId: a.playerId, nickname: '가', score: stopPts(2, 4),
+    elapsedMs: 7700, errorMs: -70, stopRank: 2, gained: stopPts(2, 4), rank: 2, canAnswer: true,
   });
   assert.deepEqual(mine(d).me, {
-    playerId: d.playerId, nickname: '라', score: 100,
-    elapsedMs: 9500, errorMs: 1730, stopRank: 4, gained: 100, rank: 4, canAnswer: true,
+    playerId: d.playerId, nickname: '라', score: STOP_MIN,
+    elapsedMs: 9500, errorMs: 1730, stopRank: 4, gained: STOP_MIN, rank: 4, canAnswer: true,
   });
   // 안 누른 사람: 기록 없음, 0점, 자격은 있었다
   assert.deepEqual(mine(e).me, {
@@ -1115,8 +1120,8 @@ test('7.77 멈추기: 가까운 순 배점, 동률, 허용 오차 밖은 서버 
   const board = game.stateFor(host);
   assert.equal(board.kind, 'stop');
   assert.deepEqual(board.ranking.map((r) => [r.rank, r.nickname, r.score, r.gained, r.rankDelta]), [
-    [1, '다', 1000, 1000, 0], [2, '가', 700, 700, 0], [3, '나', 700, 700, 0],
-    [4, '라', 100, 100, 0], [5, '마', 0, 0, 0], [6, '지각', 0, 0, 0],
+    [1, '다', STOP_MAX, STOP_MAX, 0], [2, '가', stopPts(2, 4), stopPts(2, 4), 0], [3, '나', stopPts(2, 4), stopPts(2, 4), 0],
+    [4, '라', STOP_MIN, STOP_MIN, 0], [5, '마', 0, 0, 0], [6, '지각', 0, 0, 0],
   ]);
   // 다음 항목(일반 문제)은 평소대로 진행되고 늦은 입장자도 답한다.
   openNext(ctx);
@@ -1161,9 +1166,9 @@ test('7.77 멈추기: 제출 오류 코드와 첫 제출 확정, 접속자 전�
   assert.equal(game.phase, 'reveal');
   assert.equal(clock.timers.length, 0);
   assert.deepEqual(game.stateFor(host).mini.records.map((r) => [r.nickname, r.elapsedMs, r.source, r.gained]), [
-    ['영희', 6000, 'server', 1000], ['철수', 4990, 'client', 100],
+    ['영희', 6000, 'server', STOP_MAX], ['철수', 4990, 'client', STOP_MIN],
   ]);
-  assert.equal(scoreOf(game, a.playerId), 100);
+  assert.equal(scoreOf(game, a.playerId), STOP_MIN);
 
   // 마감 직전까지는 받고 시간이 끝나면 NOT_OPEN (가위바위보 항목으로 확인)
   game.next();
@@ -1175,7 +1180,7 @@ test('7.77 멈추기: 제출 오류 코드와 첫 제출 확정, 접속자 전�
   assert.deepEqual(game.submitRps(b.playerId, { questionIndex: 1, hand: 'rock', betPct: 0 }), { ok: false, error: 'NOT_OPEN' });
 });
 
-test('7.77 멈추기: 아무도 안 누르면 시간 종료 뒤 전원 0점, 1명만 누르면 그 사람이 1000점', () => {
+test('7.77 멈추기: 아무도 안 누르면 시간 종료 뒤 전원 0점, 1명만 누르면 그 사람이 최고점', () => {
   const ctx = miniSetup([stopItem('s'), stopItem('s2')]);
   const { game, clock } = ctx;
   const a = join(game, '철수');
@@ -1195,7 +1200,7 @@ test('7.77 멈추기: 아무도 안 누르면 시간 종료 뒤 전원 0점, 1�
   game.submitStop(a.playerId, { questionIndex: 1, elapsedMs: 12000 });
   clock.advance(770);
   assert.equal(game.phase, 'reveal');
-  assert.equal(scoreOf(game, a.playerId), 1000);
+  assert.equal(scoreOf(game, a.playerId), STOP_MAX);
   assert.equal(game.stateFor(asPlayer(a.playerId)).me.stopRank, 1);
 });
 
@@ -1208,13 +1213,13 @@ test('베팅 가위바위보: intro·open state 계약, 본인 선택만 보인�
   game.next();
   const intro = game.stateFor(asPlayer(a.playerId));
   assert.equal(intro.kind, 'rps');
-  assert.deepEqual(intro.mini, { kind: 'rps', betOptions: [0, 25, 50, 100], minStake: 300 });
+  assert.deepEqual(intro.mini, { kind: 'rps', betOptions: [0, 25, 50, 100], minStake: RPS_MIN_STAKE });
   clock.advance(3000);
   clock.advance(2000);
 
   const h = game.stateFor(host);
   assert.equal(h.kind, 'rps');
-  assert.deepEqual(h.mini, { kind: 'rps', betOptions: [0, 25, 50, 100], minStake: 300 });
+  assert.deepEqual(h.mini, { kind: 'rps', betOptions: [0, 25, 50, 100], minStake: RPS_MIN_STAKE });
   assert.equal(h.durationMs, 15000);
   assert.equal(h.remainingMs, 13000);
   assert.deepEqual(h.progress, { answered: 0, total: 2 });
@@ -1238,30 +1243,43 @@ test('베팅 가위바위보: intro·open state 계약, 본인 선택만 보인�
   assert.deepEqual(game.stateFor(host).mini.betOptions, [0, 25, 50, 100]);
 });
 
-test('베팅 가위바위보: 승 +판돈, 패 -판돈, 무 0, 최소 판돈 300, 음수 방지, 미제출·늦은 입장은 변동 없음', () => {
+test('베팅 가위바위보: 승 +판돈, 패 -판돈, 무 0, 판돈은 서버 규칙대로, 음수 방지, 미제출·늦은 입장은 변동 없음', () => {
   const ctx = miniSetup([rpsItem('r')], { house: 'rock' });
   const { game, clock } = ctx;
-  const names = ['승50', '패올인', '무25', '참가만', '영점승', '영점패', '소액패', '미제출', '소액승'];
-  const [w, l, t, z, zw, zl, sl, none, sw] = names.map((n) => join(game, n));
-  const scores = [[w, 2000], [l, 3000], [t, 1500], [z, 800], [zw, 0], [zl, 0], [sl, 100], [none, 900], [sw, 1000]];
-  for (const [p, score] of scores) setScore(game, p.playerId, score);
+  // [닉네임, 시작 점수, 손, 판돈 %, 서버 손(바위) 상대 결과]. 손이 null이면 내지 않는다.
+  // 판돈·증감 기대값은 scoring의 규칙(rpsStake, 최소 판돈 상수)으로 계산한다. 규칙 자체는 scoring.test.js가 확인한다.
+  const plays = [
+    ['승50', 2000, 'paper', 50, 'win'],
+    ['패올인', 3000, 'scissors', 100, 'lose'],
+    ['무25', 1500, 'rock', 25, 'tie'],
+    ['참가만', 800, 'scissors', 0, 'lose'],
+    ['영점승', 0, 'paper', 100, 'win'],
+    ['영점패', 0, 'scissors', 25, 'lose'],
+    ['소액패', 100, 'scissors', 50, 'lose'],
+    ['미제출', 900, null, null, null],
+    ['소액승', 1000, 'paper', 25, 'win'],
+  ].map(([nickname, score, hand, betPct, outcome]) => {
+    const stake = hand ? rpsStake(score, betPct) : 0;
+    const delta = outcome === 'win' ? stake : outcome === 'lose' ? 0 - Math.min(stake, score) : 0;
+    return { ...join(game, nickname), nickname, score, hand, betPct, outcome, stake, delta };
+  });
+  const [w, l, t, z, zw, zl, sl, none, sw] = plays;
+  for (const p of plays) setScore(game, p.playerId, p.score);
   openNext(ctx);
   const late = join(game, '지각');
   const rps = (p, hand, betPct) => game.submitRps(p.playerId, { questionIndex: 0, hand, betPct });
   assert.deepEqual(rps(late, 'paper', 100), { ok: false, error: 'NOT_OPEN' });
-  assert.deepEqual(rps(w, 'paper', 50), { ok: true }); // 2000의 50% = 1000 승
-  assert.deepEqual(rps(l, 'scissors', 100), { ok: true }); // 올인 3000 패
-  assert.deepEqual(rps(t, 'rock', 25), { ok: true }); // 무
-  assert.deepEqual(rps(z, 'scissors', 0), { ok: true }); // 참가만: 져도 0
-  assert.deepEqual(rps(zw, 'paper', 100), { ok: true }); // 0점 올인: 최소 판돈 300 승
-  assert.deepEqual(rps(zl, 'scissors', 25), { ok: true }); // 0점: 300 걸고 져도 잃을 게 없다
-  assert.deepEqual(rps(sl, 'scissors', 50), { ok: true }); // 100점: 300 걸고 지면 100만 잃는다
-  assert.deepEqual(rps(sw, 'paper', 25), { ok: true }); // 1000의 25% = 250 -> 최소 판돈 300 승
+  for (const p of plays) {
+    if (p.hand) assert.deepEqual(rps(p, p.hand, p.betPct), { ok: true }, p.nickname);
+  }
   assert.equal(game.phase, 'open'); // 미제출자를 기다린다
   clock.advance(20000);
   assert.equal(game.phase, 'reveal');
 
-  assert.deepEqual(scores.map(([p]) => scoreOf(game, p.playerId)), [3000, 0, 1500, 800, 300, 0, 0, 900, 1300]);
+  assert.deepEqual(plays.map((p) => scoreOf(game, p.playerId)), plays.map((p) => p.score + p.delta));
+  // 최소 판돈과 무관하게 정해지는 값
+  assert.deepEqual([w, l, t, z, none].map((p) => scoreOf(game, p.playerId)), [3000, 0, 1500, 800, 900]);
+  assert.equal(scoreOf(game, zl.playerId), 0); // 0점자는 져도 잃을 게 없다
   assert.equal(scoreOf(game, late.playerId), 0);
   for (const p of game.players.values()) {
     assert.ok(p.score >= 0);
@@ -1278,28 +1296,27 @@ test('베팅 가위바위보: 승 +판돈, 패 -판돈, 무 0, 최소 판돈 300
     houseHand: 'rock',
     outcomes: { win: 3, lose: 4, tie: 1, none: 2 },
     hands: { rock: 1, paper: 3, scissors: 4 },
-    // 증감 내림차순, 0은 제외(무·참가만·잃을 게 없던 0점자). 증감이 같으면 입장 순.
-    movers: [
-      { playerId: w.playerId, nickname: '승50', hand: 'paper', stake: 1000, delta: 1000 },
-      { playerId: zw.playerId, nickname: '영점승', hand: 'paper', stake: 300, delta: 300 },
-      { playerId: sw.playerId, nickname: '소액승', hand: 'paper', stake: 300, delta: 300 },
-      { playerId: sl.playerId, nickname: '소액패', hand: 'scissors', stake: 300, delta: -100 },
-      { playerId: l.playerId, nickname: '패올인', hand: 'scissors', stake: 3000, delta: -3000 },
-    ],
+    // 증감 내림차순, 0은 제외(무·참가만·걸 것이나 잃을 것이 없던 사람). 증감이 같으면 입장 순.
+    movers: plays.filter((p) => p.delta !== 0).sort((x, y) => y.delta - x.delta)
+      .map((p) => ({ playerId: p.playerId, nickname: p.nickname, hand: p.hand, stake: p.stake, delta: p.delta })),
   });
+  assert.deepEqual(h.mini.movers[0], { playerId: w.playerId, nickname: '승50', hand: 'paper', stake: 1000, delta: 1000 });
+  assert.deepEqual(h.mini.movers.at(-1), { playerId: l.playerId, nickname: '패올인', hand: 'scissors', stake: 3000, delta: -3000 });
 
   const mine = (who) => game.stateFor(asPlayer(who.playerId));
   const pw = mine(w);
   assert.deepEqual(pw.mini, { kind: 'rps', houseHand: 'rock', outcomes: { win: 3, lose: 4, tie: 1, none: 2 } });
   assert.equal(findKey(pw, ['movers', 'hands']), null); // 참가자에게는 다른 사람의 손·판돈이 가지 않는다
   const meOf = (who) => { const { playerId, nickname, rank, ...rest } = mine(who).me; return rest; };
+  for (const p of plays) {
+    assert.deepEqual(meOf(p), {
+      score: p.score + p.delta, hand: p.hand, betPct: p.betPct, stake: p.stake, outcome: p.outcome, gained: p.delta, canAnswer: true,
+    }, p.nickname);
+  }
   assert.deepEqual(meOf(w), { score: 3000, hand: 'paper', betPct: 50, stake: 1000, outcome: 'win', gained: 1000, canAnswer: true });
   assert.deepEqual(meOf(l), { score: 0, hand: 'scissors', betPct: 100, stake: 3000, outcome: 'lose', gained: -3000, canAnswer: true });
   assert.deepEqual(meOf(t), { score: 1500, hand: 'rock', betPct: 25, stake: 375, outcome: 'tie', gained: 0, canAnswer: true });
   assert.deepEqual(meOf(z), { score: 800, hand: 'scissors', betPct: 0, stake: 0, outcome: 'lose', gained: 0, canAnswer: true });
-  assert.deepEqual(meOf(zw), { score: 300, hand: 'paper', betPct: 100, stake: 300, outcome: 'win', gained: 300, canAnswer: true });
-  assert.deepEqual(meOf(zl), { score: 0, hand: 'scissors', betPct: 25, stake: 300, outcome: 'lose', gained: 0, canAnswer: true });
-  assert.deepEqual(meOf(sl), { score: 0, hand: 'scissors', betPct: 50, stake: 300, outcome: 'lose', gained: -100, canAnswer: true });
   assert.deepEqual(meOf(none), { score: 900, hand: null, betPct: null, stake: 0, outcome: null, gained: 0, canAnswer: true });
   assert.deepEqual(meOf(late), { score: 0, hand: null, betPct: null, stake: 0, outcome: null, gained: 0, canAnswer: false });
   assert.equal(mine(w).me.rank, 1);
@@ -1311,10 +1328,52 @@ test('베팅 가위바위보: 승 +판돈, 패 -판돈, 무 0, 최소 판돈 300
   const row = (p) => board.ranking.find((r) => r.playerId === p.playerId);
   assert.equal(row(l).gained, -3000);
   assert.equal(row(l).score, 0);
-  assert.equal(row(sl).gained, -100);
+  assert.equal(row(sl).gained, sl.delta);
+  assert.equal(row(sw).gained, sw.delta);
+  assert.equal(row(zw).gained, zw.delta);
   assert.equal(row(w).gained, 1000);
   assert.equal(row(none).gained, 0);
   assert.deepEqual(board.ranking.map((r) => r.rank), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+});
+
+test('베팅 가위바위보: 현재 규칙(최소 판돈 0)에서는 판돈이 내 점수 비례로만 정해지고 0점자는 이겨도 변동이 없다', () => {
+  // 최소 판돈을 다시 켜면(RPS_MIN_STAKE > 0) 이 테스트의 숫자를 새 규칙에 맞게 고친다.
+  assert.equal(RPS_MIN_STAKE, 0);
+  const ctx = miniSetup([rpsItem('r'), rpsItem('r2')], { house: 'rock' });
+  const { game } = ctx;
+  const names = ['백점25승', '백점50패', '백점올인승', '영점올인승', '영점올인패', '소수점승'];
+  const [q, half, all, zw, zl, odd] = names.map((n) => join(game, n));
+  const start = [[q, 100], [half, 100], [all, 100], [zw, 0], [zl, 0], [odd, 3]];
+  for (const [p, score] of start) setScore(game, p.playerId, score);
+  openNext(ctx);
+  const rps = (p, hand, betPct) => game.submitRps(p.playerId, { questionIndex: 0, hand, betPct });
+  rps(q, 'paper', 25); // 100의 25% = 25 승
+  rps(half, 'scissors', 50); // 100의 50% = 50 패
+  rps(all, 'paper', 100); // 올인 100 승
+  rps(zw, 'paper', 100); // 0점 올인: 판돈 0, 이겨도 그대로
+  rps(zl, 'scissors', 100); // 0점 올인: 판돈 0, 져도 그대로
+  rps(odd, 'paper', 25); // 3의 25% = 0.75 -> 내림 0
+  assert.equal(game.phase, 'reveal');
+  assert.deepEqual(start.map(([p]) => scoreOf(game, p.playerId)), [125, 50, 200, 0, 0, 3]);
+
+  const meOf = (who) => { const { playerId, nickname, rank, canAnswer, ...rest } = game.stateFor(asPlayer(who.playerId)).me; return rest; };
+  assert.deepEqual(meOf(q), { score: 125, hand: 'paper', betPct: 25, stake: 25, outcome: 'win', gained: 25 });
+  assert.deepEqual(meOf(half), { score: 50, hand: 'scissors', betPct: 50, stake: 50, outcome: 'lose', gained: -50 });
+  assert.deepEqual(meOf(all), { score: 200, hand: 'paper', betPct: 100, stake: 100, outcome: 'win', gained: 100 });
+  assert.deepEqual(meOf(zw), { score: 0, hand: 'paper', betPct: 100, stake: 0, outcome: 'win', gained: 0 });
+  assert.deepEqual(meOf(zl), { score: 0, hand: 'scissors', betPct: 100, stake: 0, outcome: 'lose', gained: 0 });
+  assert.deepEqual(meOf(odd), { score: 3, hand: 'paper', betPct: 25, stake: 0, outcome: 'win', gained: 0 });
+  // 판돈이 보유 점수를 넘는 사람은 없다. 0점자도 승패 집계에는 들어가지만 증감 표에는 없다.
+  const h = game.stateFor(host);
+  assert.deepEqual(h.mini.outcomes, { win: 4, lose: 2, tie: 0, none: 0 });
+  assert.deepEqual(h.mini.movers.map((m) => [m.nickname, m.stake, m.delta]), [['백점올인승', 100, 100], ['백점25승', 25, 25], ['백점50패', 50, -50]]);
+
+  // 0점자는 다음 판에서도 걸 것이 없다(추격 장치 없음).
+  game.next();
+  openNext(ctx);
+  for (const [p] of start) game.submitRps(p.playerId, { questionIndex: 1, hand: 'paper', betPct: 100 });
+  assert.equal(game.phase, 'reveal');
+  assert.deepEqual(start.map(([p]) => scoreOf(game, p.playerId)), [250, 100, 400, 0, 0, 6]);
 });
 
 test('베팅 가위바위보: 서버 손 세 가지 모두에서 승패가 맞고, 서버 손은 공개 때 한 번만 뽑는다', () => {
@@ -1384,8 +1443,8 @@ test('베팅 가위바위보: 제출 오류 코드, 첫 제출 확정, 조작 �
   assert.equal(game.stateFor(asPlayer(a.playerId)).me.hand, 'rock');
   assert.deepEqual(rps(b.playerId, { questionIndex: 0, hand: 'paper', betPct: 0 }), { ok: true });
   assert.equal(game.phase, 'reveal');
-  // 1000의 25% = 250 -> 최소 판돈 300, 바위가 가위를 이겨 +300
-  assert.equal(scoreOf(game, a.playerId), 1300);
+  // 판돈은 서버가 계산한 1000의 25%(최소 판돈이 있으면 그 이상), 바위가 가위를 이겨 +판돈
+  assert.equal(scoreOf(game, a.playerId), 1000 + rpsStake(1000, 25));
   assert.equal(scoreOf(game, b.playerId), 0);
 });
 
@@ -1462,7 +1521,7 @@ test('미니게임 재접속: open 중 돌아오면 제출 여부와 본인 선�
   assert.equal(game.phase, 'open');
   clock.advance(7770);
   assert.equal(game.phase, 'reveal');
-  assert.equal(scoreOf(game, a.playerId), 1000);
+  assert.equal(scoreOf(game, a.playerId), STOP_MAX);
 
   game.next();
   game.join({ code: game.code, nickname: 'x', playerToken: b.playerToken });
@@ -1472,7 +1531,7 @@ test('미니게임 재접속: open 중 돌아오면 제출 여부와 본인 선�
   game.setConnected(a.playerId, false);
   game.join({ code: game.code, nickname: 'x', playerToken: a.playerToken });
   const me = game.stateFor(asPlayer(a.playerId)).me;
-  assert.deepEqual([me.hand, me.betPct, me.canAnswer, me.score], ['scissors', 25, true, 1000]);
+  assert.deepEqual([me.hand, me.betPct, me.canAnswer, me.score], ['scissors', 25, true, STOP_MAX]);
 });
 
 test('미니게임 강퇴: open 중 강퇴하면 제출이 버려지고, 공개 뒤 강퇴하면 표에서 빠진다', () => {
@@ -1492,7 +1551,7 @@ test('미니게임 강퇴: open 중 강퇴하면 제출이 버려지고, 공개 
   clock.advance(1000);
   game.submitStop(b.playerId, { questionIndex: 0, elapsedMs: 8770 });
   assert.equal(game.phase, 'reveal');
-  assert.deepEqual(game.stateFor(host).mini.records.map((r) => [r.rank, r.nickname, r.gained]), [[1, '철수', 1000], [2, '영희', 100]]);
+  assert.deepEqual(game.stateFor(host).mini.records.map((r) => [r.rank, r.nickname, r.gained]), [[1, '철수', STOP_MAX], [2, '영희', STOP_MIN]]);
   assert.equal(game.stateFor(host).mini.noRecordCount, 0);
 
   // 마지막 미제출자를 강퇴하면 바로 공개된다.
@@ -1504,7 +1563,9 @@ test('미니게임 강퇴: open 중 강퇴하면 제출이 버려지고, 공개 
   assert.equal(game.phase, 'open');
   game.kick(d.playerId);
   assert.equal(game.phase, 'reveal');
-  assert.deepEqual(game.stateFor(host).mini.movers.map((m) => [m.nickname, m.delta]), [['철수', 1000], ['영희', -100]]);
+  // 철수(멈추기 1위 점수)는 올인 승, 영희(멈추기 꼴찌 점수)는 올인 패
+  assert.deepEqual(game.stateFor(host).mini.movers.map((m) => [m.nickname, m.delta]),
+    [['철수', rpsStake(STOP_MAX, 100)], ['영희', -STOP_MIN]]);
   // 공개 뒤 강퇴: 닉네임이 진행자 화면의 표에 남지 않는다.
   game.kick(a.playerId);
   assert.deepEqual(game.stateFor(host).mini.movers.map((m) => m.nickname), ['영희']);
@@ -1554,7 +1615,7 @@ test('미니게임 스냅샷: reveal·leaderboard에서 재시작하면 같은 s
   restored = await rebootSame();
   assert.equal(restored.phase, 'leaderboard');
   assert.equal(restored.questionIndex, 0);
-  assert.deepEqual(restored.stateFor(host).ranking.map((r) => [r.nickname, r.score, r.gained]), [['철수', 1000, 1000], ['영희', 100, 100], ['민수', 0, 0]]);
+  assert.deepEqual(restored.stateFor(host).ranking.map((r) => [r.nickname, r.score, r.gained]), [['철수', STOP_MAX, STOP_MAX], ['영희', STOP_MIN, STOP_MIN], ['민수', 0, 0]]);
   assert.equal(restored.stateFor(host).kind, 'stop');
   // 복구한 서버에서 같은 항목을 다시 낸다.
   assert.deepEqual(restored.next(), { ok: true, phase: 'intro' });
@@ -1562,7 +1623,7 @@ test('미니게임 스냅샷: reveal·leaderboard에서 재시작하면 같은 s
   assert.equal(restored.stateFor(host).kind, 'rps');
   restored.stop();
 
-  game.submitRps(b.playerId, { questionIndex: 1, hand: 'paper', betPct: 50 }); // 100의 50% -> 최소 300, 패 -> -100
+  game.submitRps(b.playerId, { questionIndex: 1, hand: 'paper', betPct: 50 }); // 멈추기 꼴찌 점수의 50%를 걸고 패
   game.submitRps(c.playerId, { questionIndex: 1, hand: 'scissors', betPct: 0 });
   assert.equal(game.phase, 'reveal');
   restored = await rebootSame();
@@ -1570,7 +1631,8 @@ test('미니게임 스냅샷: reveal·leaderboard에서 재시작하면 같은 s
   assert.deepEqual(snap(restored), snap(game));
   const h = restored.stateFor(host);
   assert.equal(h.mini.houseHand, 'scissors');
-  assert.deepEqual(h.mini.movers.map((m) => [m.nickname, m.delta]), [['철수', 1000], ['영희', -100]]);
+  assert.deepEqual(h.mini.movers.map((m) => [m.nickname, m.delta]),
+    [['철수', rpsStake(STOP_MAX, 100)], ['영희', -Math.min(rpsStake(STOP_MIN, 50), STOP_MIN)]]);
   assert.deepEqual(restored.stateFor(asPlayer(b.playerId)).me.outcome, 'lose');
   // 복구 뒤에도 이어서 진행되고, 일반 문제의 reveal에는 미니게임 결과가 남지 않는다.
   restored.next();
@@ -1599,7 +1661,7 @@ test('미니게임 스냅샷: lastMini가 없는 스냅샷도 죽지 않고 빈 
   assert.equal(next.game.restore(stopSnap), true);
   assert.deepEqual(next.game.stateFor(host).mini, { kind: 'stop', targetMs: 7770, records: [], noRecordCount: 1 });
   // 참가자 본인 기록은 player.last에 있어 그대로 나온다.
-  assert.equal(next.game.stateFor(asPlayer(a.playerId)).me.gained, 1000);
+  assert.equal(next.game.stateFor(asPlayer(a.playerId)).me.gained, STOP_MAX);
 
   game.next();
   openNext(ctx);
@@ -1703,7 +1765,7 @@ test('미니게임 스냅샷: lagMs가 없던 때의 스냅샷도 복구되고 �
   }
   // 복구한 서버에서 계속 진행된다.
   assert.deepEqual(next.game.next(), { ok: true, phase: 'leaderboard' });
-  assert.deepEqual(next.game.stateFor(host).ranking.map((r) => [r.nickname, r.score]), [['철수', 1000], ['영희', 100]]);
+  assert.deepEqual(next.game.stateFor(host).ranking.map((r) => [r.nickname, r.score]), [['철수', STOP_MAX], ['영희', STOP_MIN]]);
   next.game.stop();
 });
 
@@ -1718,17 +1780,20 @@ test('미니게임이 섞인 게임 완주: 일반 문제 -> 멈추기 -> 가위
   game.next();
   openNext(ctx);
   clock.advance(7770);
-  game.submitStop(b.playerId, { questionIndex: 1, elapsedMs: 7770 }); // 1000
-  game.submitStop(a.playerId, { questionIndex: 1, elapsedMs: 7770 - STOP_TOLERANCE_LATE_MS }); // 허용 오차 경계(안) -> 보낸 값, 100
-  assert.deepEqual([scoreOf(game, a.playerId), scoreOf(game, b.playerId)], [1100, 1000]);
+  game.submitStop(b.playerId, { questionIndex: 1, elapsedMs: 7770 }); // 멈추기 1위
+  game.submitStop(a.playerId, { questionIndex: 1, elapsedMs: 7770 - STOP_TOLERANCE_LATE_MS }); // 허용 오차 경계(안) -> 보낸 값, 멈추기 꼴찌
+  const aBefore = 1000 + STOP_MIN;
+  assert.deepEqual([scoreOf(game, a.playerId), scoreOf(game, b.playerId)], [aBefore, STOP_MAX]);
+  assert.ok(aBefore > STOP_MAX, '가위바위보 전에는 철수가 1위');
   game.next();
   openNext(ctx);
-  game.submitRps(a.playerId, { questionIndex: 2, hand: 'rock', betPct: 100 }); // 패 -1100
-  game.submitRps(b.playerId, { questionIndex: 2, hand: 'scissors', betPct: 50 }); // 승 +500
+  game.submitRps(a.playerId, { questionIndex: 2, hand: 'rock', betPct: 100 }); // 올인 패: 전부 잃는다
+  game.submitRps(b.playerId, { questionIndex: 2, hand: 'scissors', betPct: 50 }); // 50% 승
+  const bWin = rpsStake(STOP_MAX, 50);
   assert.equal(game.phase, 'reveal');
   game.next();
   assert.deepEqual(game.stateFor(host).ranking.map((r) => [r.rank, r.nickname, r.score, r.gained, r.rankDelta]), [
-    [1, '영희', 1500, 500, 1], [2, '철수', 0, -1100, -1],
+    [1, '영희', STOP_MAX + bWin, bWin, 1], [2, '철수', 0, -aBefore, -1],
   ]);
   // 동점 규칙용 값은 일반 문제에서만 쌓였다.
   assert.equal(game.players.get(a.playerId).correctCount, 1);
@@ -1736,7 +1801,7 @@ test('미니게임이 섞인 게임 완주: 일반 문제 -> 멈추기 -> 가위
   assert.deepEqual(game.next(), { ok: true, phase: 'podium' });
   game.next(); game.next(); game.next(); game.next();
   assert.equal(game.phase, 'final');
-  assert.deepEqual(game.stateFor(host).ranking.map((r) => [r.nickname, r.score]), [['영희', 1500], ['철수', 0]]);
+  assert.deepEqual(game.stateFor(host).ranking.map((r) => [r.nickname, r.score]), [['영희', STOP_MAX + bWin], ['철수', 0]]);
 });
 
 // ------------------------------------------------------------------ 진행 중 종료·새 게임 (DEV-010)

@@ -3,14 +3,15 @@
 // DEV-009 미니게임(7.77초 멈추기, 베팅 가위바위보) E2E. 실소켓으로 서버를 띄워 확인한다.
 //  1) 일반 문제 + stop + rps가 섞인 게임 완주: 점수·순위가 테스트 쪽에서 따로 구현한 규칙과 일치, 공개 전 비노출
 //  2) stop: 허용 오차 안팎, 조작 필드, 오류 코드
-//  3) rps: 최소 판돈, 올인, 0%, 음수 방지, 오류 코드
+//  3) rps: 점수 비례 판돈(최소 판돈 상수 반영), 올인, 0%, 음수 방지, 0점자, 오류 코드
 //  4) rps: 서버 손 분포(편향 없음)
 //  5) open 중 재접속 복구
 //  6) 프로세스 재시작(SIGKILL) 복구
 //  7) 옛 quiz.json·옛 내보내기·옛 스냅샷 호환, 미니게임 포함 내보내기 왕복, 어드민 검증
 //  8) stop 허용 오차를 이용한 기록 조작이 어디까지 되는지(현재 동작의 정량 기록)
 //
-// 규칙(배점·판돈·승패)은 server/scoring.js를 가져다 쓰지 않고 아래에 따로 구현했다.
+// 규칙(배점·판돈·승패)의 계산식은 server/scoring.js를 가져다 쓰지 않고 아래에 따로 구현했다.
+// 조정용 상수(배점 범위, 최소 판돈, 허용 오차)만 서버 값을 가져온다. 값 자체는 단위 테스트(scoring.test.js)가 고정한다.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -18,7 +19,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { performance } = require('node:perf_hooks');
-const { STOP_TOLERANCE_EARLY_MS, STOP_TOLERANCE_LATE_MS } = require('../../server/scoring');
+const {
+  STOP_TOLERANCE_EARLY_MS, STOP_TOLERANCE_LATE_MS, STOP_MAX_SCORE, STOP_MIN_SCORE, RPS_MIN_STAKE,
+} = require('../../server/scoring');
 const {
   startInProcess, startProcess, tmpDir, client, phase, adminApi, fakeImage, openGame, joinPlayer,
   expectedScore, findKeys, sleep,
@@ -29,8 +32,12 @@ const {
 const HANDS = ['rock', 'paper', 'scissors'];
 const BEATS = { rock: 'scissors', scissors: 'paper', paper: 'rock' };
 const BET_OPTIONS = [0, 25, 50, 100];
-const MIN_STAKE = 300;
-// 허용 오차만은 서버 상수를 그대로 가져온다(값 자체는 단위 테스트가 고정한다). 상수를 바꿔도 아래 경계 계산이 따라간다.
+// 조정용 상수는 서버 값을 그대로 가져온다. 상수를 바꿔도 아래 기대값 계산이 따라간다.
+const MIN_STAKE = RPS_MIN_STAKE; // 0이면 판돈은 점수 비례로만 정해진다
+const STOP_MAX = STOP_MAX_SCORE;
+const STOP_MIN = STOP_MIN_SCORE;
+/** 멈추기: 기록자 n명 중 rank위의 점수 */
+const stopPts = (rank, n) => (n === 1 ? STOP_MAX : Math.round(STOP_MAX - (STOP_MAX - STOP_MIN) * (rank - 1) / (n - 1)));
 const TOL_EARLY_MS = STOP_TOLERANCE_EARLY_MS; // 서버 값 − 클라이언트 값 >= −TOL_EARLY_MS
 const TOL_LATE_MS = STOP_TOLERANCE_LATE_MS; // 서버 값 − 클라이언트 값 <= TOL_LATE_MS
 const STOP_EXTRA_MS = 5000;
@@ -42,7 +49,7 @@ function expectStop(entries, targetMs) {
   return new Map(entries.map((e) => {
     const abs = Math.abs(e.elapsedMs - targetMs);
     const rank = 1 + entries.filter((o) => Math.abs(o.elapsedMs - targetMs) < abs).length;
-    const gained = n === 1 ? 1000 : Math.round(1000 - 900 * (rank - 1) / (n - 1));
+    const gained = stopPts(rank, n);
     return [e.key, { rank, gained, errorMs: e.elapsedMs - targetMs, elapsedMs: e.elapsedMs }];
   }));
 }
@@ -513,14 +520,15 @@ test('혼합 게임 완주(일반 문제 + 멈추기 + 가위바위보): 점수�
       acks.push(zAck);
     },
   });
-  // 손으로 계산한 값과도 맞는지(오차 0, 30, 40, 50·50·50, 100 -> 1, 2, 3, 4·4·4, 7위)
+  // 손으로 매긴 순위와도 맞는지(오차 0, 30, 40, 50·50·50, 100 -> 1, 2, 3, 4·4·4, 7위. 600~300 배점이면 600, 550, 500, 450×3, 300)
   assert.deepEqual(['A', 'B', 'C', 'E', 'F', 'H', 'D'].map((n) => [stop1.exp.get(n).rank, stop1.exp.get(n).gained]),
-    [[1, 1000], [2, 850], [3, 700], [4, 550], [4, 550], [4, 550], [7, 100]]);
+    [1, 2, 3, 4, 4, 4, 7].map((rank) => [rank, stopPts(rank, 7)]));
+  assert.deepEqual([stop1.exp.get('A').gained, stop1.exp.get('D').gained], [STOP_MAX, STOP_MIN]);
   assert.deepEqual(stop1.hs.mini.records.map((r) => r.nickname), ['A', 'B', 'C', 'E', 'F', 'H', 'D'], '동률은 입장 순');
   assert.equal(stop1.hs.mini.noRecordCount, 2, 'G(미접속)와 Z(늦은 입장)');
 
   // ---- 항목 2: 가위바위보(서버 손 바위).
-  //   A 올인 승, B 올인 패, C 무, D 50% 승, E·F·H 올인 패(0점이 됨), Z 0점 올인 승(최소 판돈 300)
+  //   A 올인 승, B 올인 패, C 무, D 50% 승, E·F·H 올인 패(0점이 됨), Z 0점 올인 승(판돈은 최소 판돈뿐. 최소 판돈이 0이면 변동 없음)
   const scoreBeforeRps2 = new Map([...model.values()].map((r) => [r.name, r.score]));
   const rps2 = await playRps(2, 'rock', {
     A: { hand: 'paper', betPct: 100 },
@@ -567,8 +575,18 @@ test('혼합 게임 완주(일반 문제 + 멈추기 + 가위바위보): 점수�
   assert.deepEqual(rps2.exp.get('A'), { stake: scoreBeforeRps2.get('A'), outcome: 'win', delta: scoreBeforeRps2.get('A'), hand: 'paper', betPct: 100 }, '올인 승: 2배');
   assert.equal(m('A').score, scoreBeforeRps2.get('A') * 2);
   assert.equal(m('B').score, 0, '올인 패: 0점');
-  assert.deepEqual([rps2.exp.get('C').stake, rps2.exp.get('C').delta, m('C').score], [300, 0, 700], '700점의 25%는 175지만 판돈은 최소 300, 비기면 변동 없음');
-  assert.deepEqual([rps2.exp.get('Z').stake, rps2.exp.get('Z').delta, m('Z').score], [300, 300, 300], '0점자의 최소 판돈');
+  // C는 멈추기 3위 점수만 가지고 있다. 판돈은 그 25%(내림)이고 최소 판돈이 있으면 그 이상. 비기면 변동 없음.
+  const cBefore = scoreBeforeRps2.get('C');
+  assert.equal(cBefore, stopPts(3, 7));
+  assert.deepEqual([rps2.exp.get('C').stake, rps2.exp.get('C').delta, m('C').score], [Math.max(Math.floor(cBefore / 4), MIN_STAKE), 0, cBefore]);
+  // 0점자가 올인으로 이기면 얻는 것은 최소 판돈뿐이다(최소 판돈이 0인 규칙에서는 판돈 0, 변동 없음).
+  assert.equal(scoreBeforeRps2.get('Z'), 0);
+  assert.deepEqual([rps2.exp.get('Z').stake, rps2.exp.get('Z').outcome, rps2.exp.get('Z').delta, m('Z').score], [MIN_STAKE, 'win', MIN_STAKE, MIN_STAKE]);
+  assert.equal(rps2.hs.mini.movers.some((x) => x.nickname === 'Z'), MIN_STAKE > 0, '변동이 없으면 movers에 없다');
+  for (const [n, e] of rps2.exp) {
+    // 판돈이 보유 점수를 넘는 경우는 최소 판돈 때문일 때뿐이다(최소 판돈이 0이면 넘지 않는다).
+    assert.ok(e.stake <= Math.max(scoreBeforeRps2.get(n), MIN_STAKE), `${n}: 판돈 ${e.stake}, 보유 점수 ${scoreBeforeRps2.get(n)}`);
+  }
   assert.deepEqual(['E', 'F', 'H'].map((n) => m(n).score), [0, 0, 0]);
   // W는 공개 화면까지 보고 나간다.
   m('W').c.socket.close();
@@ -579,7 +597,7 @@ test('혼합 게임 완주(일반 문제 + 멈추기 + 가위바위보): 점수�
   await playQuiz(3, { A: 'correct', B: 'correct', Z: 'correct', C: 'wrong', D: 'wrong', E: 'wrong', F: 'wrong', H: 'wrong' });
 
   // ---- 항목 4: 가위바위보(서버 손 가위).
-  //   A 25% 승, B 50% 패, C 0%로 이김(변동 없음), D 무, E·F·H 0점에서 25%(판돈 300) 패 -> 잃을 게 없어 0, Z 25% 패
+  //   A 25% 승, B 50% 패, C 0%로 이김(변동 없음), D 무, E·F·H 0점에서 25%(판돈은 최소 판돈) 패 -> 잃을 게 없어 0, Z 25% 패
   const rps4 = await playRps(4, 'scissors', {
     A: { hand: 'rock', betPct: 25 },
     B: { hand: 'paper', betPct: 50 },
@@ -592,7 +610,7 @@ test('혼합 게임 완주(일반 문제 + 멈추기 + 가위바위보): 점수�
   });
   assert.deepEqual([rps4.exp.get('C').stake, rps4.exp.get('C').outcome, rps4.exp.get('C').delta], [0, 'win', 0], 'betPct 0은 이겨도 변동 없음');
   for (const n of ['E', 'F', 'H']) {
-    assert.deepEqual([rps4.exp.get(n).stake, rps4.exp.get(n).outcome, rps4.exp.get(n).delta, m(n).score], [300, 'lose', 0, 0], `${n}: 0점자가 지면 변동 없음`);
+    assert.deepEqual([rps4.exp.get(n).stake, rps4.exp.get(n).outcome, rps4.exp.get(n).delta, m(n).score], [MIN_STAKE, 'lose', 0, 0], `${n}: 0점자가 지면 변동 없음`);
   }
   assert.ok(rps4.exp.get('B').delta < 0 && rps4.exp.get('Z').delta < 0, '음수 변동이 있는 판');
   assert.equal(rps4.hs.mini.movers.some((x) => ['C', 'D', 'E', 'F', 'H'].includes(x.nickname)), false, '변동 0은 movers에 없다');
@@ -600,7 +618,7 @@ test('혼합 게임 완주(일반 문제 + 멈추기 + 가위바위보): 점수�
   // ---- 항목 5: 멈추기(목표 1.500초). E·F·H는 오차 절댓값이 같아 같은 점수를 받는다.
   const stop5 = await playStop(5, T5, 1570, { A: 1650, B: 1560, C: 1530, D: 1510, E: 1450, F: 1550, H: 1450, Z: 1500 });
   assert.deepEqual(['Z', 'D', 'C', 'E', 'F', 'H', 'B', 'A'].map((n) => [stop5.exp.get(n).rank, stop5.exp.get(n).gained]),
-    [[1, 1000], [2, 871], [3, 743], [4, 614], [4, 614], [4, 614], [7, 229], [8, 100]]);
+    [1, 2, 3, 4, 4, 4, 7, 8].map((rank) => [rank, stopPts(rank, 8)]));
 
   // ---- 항목 6: 가위바위보(서버 손 보). D는 접속 중인데 내지 않는다 -> 시간 종료 후 공개, 변동 없음.
   const dBefore = m('D').score;
@@ -635,7 +653,7 @@ test('혼합 게임 완주(일반 문제 + 멈추기 + 가위바위보): 점수�
   // 동점 규칙: F·E·H는 총점이 같다. 정답 수가 많은 F가 먼저, 그다음은 입장 순(E, H).
   const tied = final.ranking.filter((r) => ['E', 'F', 'H'].includes(r.nickname));
   assert.deepEqual(tied.map((r) => [r.nickname, r.score, r.correctCount, r.correctTimeMs > 0]),
-    [['F', 614, 1, true], ['E', 614, 0, false], ['H', 614, 0, false]]);
+    [['F', stopPts(4, 8), 1, true], ['E', stopPts(4, 8), 0, false], ['H', stopPts(4, 8), 0, false]]);
   assert.deepEqual(tied.map((r) => r.rank), [tied[0].rank, tied[0].rank + 1, tied[0].rank + 2], '공동 순위 없이 연속');
   // 0점 동점(B: 정답 2, G가 아닌 W: 정답 0)도 정답 수로 갈린다.
   const zeros = final.ranking.filter((r) => r.score === 0).map((r) => r.nickname);
@@ -755,7 +773,7 @@ test('멈추기: 허용 오차 안은 클라이언트 값, 밖은 서버 값. �
     assert.deepEqual([x.rank, x.gained, x.errorMs], [e.rank, e.gained, e.errorMs], x.nickname);
     assert.equal(x.playerId, p[x.nickname].playerId);
   }
-  assert.ok(rec.forged.errorMs > 600 && rec.forged.gained < 1000 && rec.forged.source === 'client');
+  assert.ok(rec.forged.errorMs > 600 && rec.forged.gained < STOP_MAX && rec.forged.source === 'client');
   for (const n of names) {
     const s = await p[n].waitState(phase('reveal', 0));
     assert.deepEqual([s.me.elapsedMs, s.me.errorMs, s.me.stopRank, s.me.gained, s.me.score], [rec[n].elapsedMs, rec[n].errorMs, rec[n].rank, rec[n].gained, rec[n].gained], n);
@@ -779,7 +797,7 @@ test('멈추기: 허용 오차 안은 클라이언트 값, 밖은 서버 값. �
   assert.doesNotMatch(server.logs(), /전환 실패|처리 오류/);
 });
 
-test('멈추기: 중복 제출은 ALREADY_ANSWERED이고 첫 제출이 확정이다. 혼자 누르면 1000점, 시간이 끝나면 공개', { timeout: 60000 }, async (t) => {
+test('멈추기: 중복 제출은 ALREADY_ANSWERED이고 첫 제출이 확정이다. 혼자 누르면 최고점, 시간이 끝나면 공개', { timeout: 60000 }, async (t) => {
   const server = await startInProcess(t);
   const { cookie } = await server.login();
   await seedItems(server, cookie, [{ type: 'stop', targetMs: 1000 }]);
@@ -798,7 +816,7 @@ test('멈추기: 중복 제출은 ALREADY_ANSWERED이고 첫 제출이 확정이
   const hs = await host.waitState(phase('reveal', 0), 8000);
   const elapsed = performance.now() - t0Of(host, 0);
   assert.ok(elapsed >= 6000 - SLACK_MS && elapsed < 6000 + 1500, `공개 시점 ${Math.round(elapsed)}ms`);
-  assert.deepEqual(withoutLag(hs.mini.records), [{ rank: 1, playerId: a.playerId, nickname: '가', elapsedMs: first.claimed, errorMs: first.claimed - 1000, gained: 1000, source: 'client' }]);
+  assert.deepEqual(withoutLag(hs.mini.records), [{ rank: 1, playerId: a.playerId, nickname: '가', elapsedMs: first.claimed, errorMs: first.claimed - 1000, gained: STOP_MAX, source: 'client' }]);
   assertLag(hs.mini.records[0], first, '가');
   assert.equal(hs.mini.noRecordCount, 1);
   const bs = await b.waitState(phase('reveal', 0));
@@ -808,7 +826,7 @@ test('멈추기: 중복 제출은 ALREADY_ANSWERED이고 첫 제출이 확정이
 
 // ================================================================== 3) rps: 판돈·음수 방지·오류 코드
 
-test('가위바위보: 최소 판돈, 연패해도 음수가 되지 않음, 0점자의 추격, 오류 코드와 조작 필드', { timeout: 60000 }, async (t) => {
+test('가위바위보: 판돈은 점수 비례(최소 판돈이 있으면 그 이상), 연패해도 음수가 되지 않음, 0점자는 최소 판돈만 얻음(0이면 변동 없음), 오류 코드와 조작 필드', { timeout: 60000 }, async (t) => {
   const server = await startInProcess(t, { introMs: 300 });
   server.game.randomInt = () => HANDS.indexOf('paper'); // 서버는 매번 보
   const { cookie } = await server.login();
@@ -818,7 +836,7 @@ test('가위바위보: 최소 판돈, 연패해도 음수가 되지 않음, 0점
   const L = await joinPlayer(t, server, code, '연패'); // 바위만 낸다 -> 매번 짐
   const W = await joinPlayer(t, server, code, '추격'); // 0점에서 시작, 가위만 낸다 -> 매번 이김
   const T = await joinPlayer(t, server, code, '무승부'); // 보만 낸다
-  const X = await joinPlayer(t, server, code, '조작');
+  const X = await joinPlayer(t, server, code, '조작'); // 첫 판은 조작 필드를 붙여 지고, 그 뒤로는 가위 50%로 매번 이긴다
   const N = await joinPlayer(t, server, code, '안냄'); // 문제 뒤 접속이 끊긴다
   const stranger = client(t, server);
   await stranger.connected();
@@ -833,6 +851,8 @@ test('가위바위보: 최소 판돈, 연패해도 음수가 되지 않음, 0점
   await sleep(80);
 
   const wBets = [25, 100, 50, 100, 0];
+  const start = { ...score };
+  const trail = []; // 판마다 연패·추격의 점수와 판돈
   let late = null;
   for (let round = 1; round <= ROUNDS; round++) {
     await host.emit('host:next', {});
@@ -870,7 +890,7 @@ test('가위바위보: 최소 판돈, 연패해도 음수가 되지 않음, 0점
     } else {
       await late.waitState(phase('open', round));
       assert.deepEqual(await late.emit('player:rps', { questionIndex: round, hand: 'paper', betPct: 0 }), { ok: true });
-      assert.deepEqual(await X.emit('player:rps', { questionIndex: round, hand: 'paper', betPct: 100 }), { ok: true });
+      assert.deepEqual(await X.emit('player:rps', { questionIndex: round, hand: 'scissors', betPct: 50 }), { ok: true });
     }
     assert.deepEqual(await L.emit('player:rps', { questionIndex: round, hand: 'rock', betPct: 25 }), { ok: true });
     assert.deepEqual(await T.emit('player:rps', { questionIndex: round, hand: 'paper', betPct: 100 }), { ok: true });
@@ -899,11 +919,15 @@ test('가위바위보: 최소 판돈, 연패해도 음수가 되지 않음, 0점
       assert.equal(ex.outcome, 'lose', '조작한 outcome·houseHand는 무시된다');
       await check(late, null, null, false);
     } else {
-      await check(X, 'paper', 100);
+      const before = score['조작'];
+      const ex = await check(X, 'scissors', 50);
+      // 점수가 있는 사람이 이기면 가진 점수의 50%(내림)를 얻는다(최소 판돈이 있으면 그 이상).
+      assert.deepEqual([ex.outcome, ex.delta], ['win', Math.max(Math.floor(before / 2), MIN_STAKE)]);
       await check(late, 'paper', 0);
     }
     assert.equal(el.outcome, 'lose');
     assert.equal(ew.outcome, 'win');
+    trail.push({ L: score['연패'], W: score['추격'], lStake: el.stake, wStake: ew.stake });
     // 진행자 화면의 변동 목록: 많이 딴 순, 0은 제외
     const deltas = hs.mini.movers.map((x) => x.delta);
     assert.deepEqual(deltas, [...deltas].sort((x, y) => y - x));
@@ -911,14 +935,32 @@ test('가위바위보: 최소 판돈, 연패해도 음수가 되지 않음, 0점
     assert.equal(hs.mini.outcomes.none, round === 1 ? 2 : 1);
     assert.deepEqual(await L.emit('player:rps', { questionIndex: round, hand: 'paper', betPct: 0 }), { ok: false, error: 'NOT_OPEN' }, '공개 뒤에는 받지 않는다');
   }
-  // 연패: 약 990 -> 690 -> 390 -> 90 -> 0 -> 0 (판돈은 매번 최소 300, 마지막 두 판은 가진 만큼만 잃는다)
-  assert.equal(score['연패'], 0);
-  // 추격: 0 -> 300 -> 600 -> 900 -> 1800 -> 1800
-  assert.equal(score['추격'], 1800);
+  // 연패: 매판 가진 점수의 25%(내림, 최소 판돈이 있으면 그 이상)를 걸고 진다. 가진 만큼만 잃으므로 음수가 되지 않는다.
+  //   최소 판돈 0: 약 990 -> 743 -> 558 -> 419 -> 315 -> 237 (0이 되지 않는다)
+  let l = start['연패'];
+  for (let i = 0; i < ROUNDS; i++) {
+    const stake = Math.max(Math.floor(l * 25 / 100), MIN_STAKE);
+    assert.equal(trail[i].lStake, stake, `${i + 1}판 연패의 판돈`);
+    l -= Math.min(stake, l);
+    assert.equal(trail[i].L, l, `${i + 1}판 뒤 연패의 점수`);
+  }
+  assert.equal(score['연패'], l);
+  assert.ok(l >= 0);
+  // 추격: 0점에서 시작해 매판 이긴다. 0점자의 판돈은 최소 판돈뿐이므로 최소 판돈이 0이면 5판을 다 이겨도 0점 그대로다.
+  //   최소 판돈 0: 0 -> 0 -> 0 -> 0 -> 0 -> 0 / (참고) 최소 판돈 300이던 때: 0 -> 300 -> 600 -> 900 -> 1800 -> 1800
+  let w = 0;
+  for (let i = 0; i < ROUNDS; i++) {
+    const stake = wBets[i] === 0 ? 0 : Math.max(Math.floor(w * wBets[i] / 100), MIN_STAKE);
+    assert.equal(trail[i].wStake, stake, `${i + 1}판 추격의 판돈`);
+    w += stake;
+    assert.equal(trail[i].W, w, `${i + 1}판 뒤 추격의 점수`);
+  }
+  assert.equal(trail[0].W, MIN_STAKE, '0점자가 첫 판을 이겨 얻는 점수는 최소 판돈과 같다');
+  assert.equal(score['추격'], w);
   assert.equal(score['늦음'], 0);
   await host.emit('host:next', {});
   const board = await host.waitState(phase('leaderboard', ROUNDS));
-  assert.equal(board.ranking.find((r) => r.nickname === '추격').score, 1800);
+  assert.equal(board.ranking.find((r) => r.nickname === '추격').score, w);
   assert.equal(board.ranking.find((r) => r.nickname === '안냄').score, score['안냄'], '미접속·미제출자는 5판 내내 변동 없음');
   assert.ok(board.ranking.every((r) => r.score >= 0));
 });
@@ -936,8 +978,20 @@ test('가위바위보: 서버 손이 150판에서 고르게 나오고(참가자 
   const seq = [];
   const score = { a: 0, b: 0 };
   const result = { a: { win: 0, lose: 0, tie: 0 }, b: { win: 0, lose: 0, tie: 0 } };
+  // 일반 문제 없이 가위바위보만 150판을 하므로 판돈으로 걸 점수를 테스트가 넣어 준다(서버 객체를 직접 고친다).
+  // 최소 판돈이 0이면 0점자는 변동이 없어, 올인으로 0점이 된 사람은 다음 판 전에 다시 채워야 증감 규칙을 계속 확인할 수 있다.
+  const SEED = 1000;
+  const ids = { a: a.playerId, b: b.playerId };
+  let moved = 0;
   for (let i = 0; i < ROUNDS; i++) {
+    for (const who of ['a', 'b']) {
+      if (score[who] === 0) {
+        server.game.players.get(ids[who]).score = SEED;
+        score[who] = SEED;
+      }
+    }
     await openItem(host, i, [a, b]);
+    assert.deepEqual([a.last().me.score, b.last().me.score], [score.a, score.b], `${i}판 시작 점수`);
     const bHand = HANDS[i % 3];
     const aBet = BET_OPTIONS[1 + (i % 3)];
     assert.deepEqual(await a.emit('player:rps', { questionIndex: i, hand: 'rock', betPct: aBet }), { ok: true });
@@ -957,7 +1011,9 @@ test('가위바위보: 서버 손이 150판에서 고르게 나오고(참가자 
     assert.deepEqual([sa.me.stake, sa.me.outcome, sa.me.gained, sa.me.score], [ea.stake, ea.outcome, ea.delta, score.a], `${i}판 바위만`);
     assert.deepEqual([sb.me.stake, sb.me.outcome, sb.me.gained, sb.me.score], [eb.stake, eb.outcome, eb.delta, score.b], `${i}판 돌려냄`);
     assert.ok(sa.me.score >= 0 && sb.me.score >= 0);
+    if (ea.delta !== 0 || eb.delta !== 0) moved += 1;
   }
+  assert.ok(moved >= ROUNDS / 2, `점수가 움직인 판이 너무 적다(${moved}/${ROUNDS}): 증감 규칙을 확인하지 못했다`);
   const counts = Object.fromEntries(HANDS.map((h) => [h, seq.filter((x) => x === h).length]));
   const chi2 = HANDS.reduce((sum, h) => sum + (counts[h] - ROUNDS / 3) ** 2 / (ROUNDS / 3), 0);
   const pairs = new Set(seq.slice(1).map((h, i) => `${seq[i]}>${h}`));
@@ -1090,7 +1146,7 @@ test('재시작(SIGKILL): 미니게임 reveal·leaderboard는 같은 결과로 �
   for (const s of stops) assert.deepEqual(s.ack, { ok: true });
   const reveal1 = await settled('reveal', 1);
   assert.deepEqual(reveal1.hs.mini.records.map((r) => [r.rank, r.nickname, r.elapsedMs, r.errorMs, r.gained, r.source]),
-    [[1, '가', 1000, 0, 1000, 'client'], [2, '나', 1040, 40, 550, 'client'], [3, '다', 900, -100, 100, 'client']]);
+    [[1, '가', 1000, 0, STOP_MAX, 'client'], [2, '나', 1040, 40, stopPts(2, 3), 'client'], [3, '다', 900, -100, STOP_MIN, 'client']]);
   await restart('reveal');
   now = await settled('reveal', 1);
   assert.deepEqual(now.hs, reveal1.hs, '멈추기 공개 화면(진행자)이 그대로');
@@ -1098,7 +1154,7 @@ test('재시작(SIGKILL): 미니게임 reveal·leaderboard는 같은 결과로 �
 
   await host.emit('host:next', {});
   const board1 = await settled('leaderboard', 1);
-  assert.deepEqual(board1.hs.ranking.map((r) => r.gained).sort((x, y) => y - x), [1000, 550, 100]);
+  assert.deepEqual(board1.hs.ranking.map((r) => r.gained).sort((x, y) => y - x), [STOP_MAX, stopPts(2, 3), STOP_MIN]);
   await restart('leaderboard');
   now = await settled('leaderboard', 1);
   assert.deepEqual(now.hs, board1.hs);
@@ -1417,8 +1473,8 @@ test('공정성: 허용 오차 안에서 값만 고치면 실제로 누른 시�
   // 정직한 참가자: 누른 시각이 그대로 기록
   assert.deepEqual([honest.source, honest.elapsedMs], ['client', sent[0].claimed]);
   assert.ok(honest.errorMs >= 35 && honest.errorMs <= 40 + SLACK_MS, `정직한 참가자 오차 ${honest.errorMs}`);
-  // 오차 0 구간: 서버 도착이 목표 −TOL_EARLY ~ +TOL_LATE 사이면 값만 고쳐 오차 0, 1위 1000점
-  for (const r of [early80, lateIn]) assert.deepEqual([r.source, r.elapsedMs, r.errorMs, r.rank, r.gained], ['client', TARGET, 0, 1, 1000]);
+  // 오차 0 구간: 서버 도착이 목표 −TOL_EARLY ~ +TOL_LATE 사이면 값만 고쳐 오차 0, 1위 최고점
+  for (const r of [early80, lateIn]) assert.deepEqual([r.source, r.elapsedMs, r.errorMs, r.rank, r.gained], ['client', TARGET, 0, 1, STOP_MAX]);
   assert.ok(sent[2].sentMs - TARGET >= IN_LATE - 10, `실제로는 목표보다 약 ${IN_LATE}ms 늦게 눌렀다(${Math.round(sent[2].sentMs - TARGET)}ms)`); // 타이머가 1ms쯤 일찍 깰 수 있다
   assert.equal(honest.rank, 3, '40ms 오차의 정직한 참가자가 3위로 밀린다');
   // 구간 밖에서 목표값을 보내면 서버 값으로 바뀐다. 1.4초 늦게 누르고 목표값을 적어도 이제는 서버 측정값이다.

@@ -48,8 +48,8 @@ function rankPlayers(players) {
 // 규칙을 바꿀 때는 아래 상수만 고친다(화면은 state로 내려간 값을 그대로 쓴다).
 
 /** 7.77초 멈추기: 가장 가까운 사람의 점수(상한)와 기록자 중 꼴찌의 점수. */
-const STOP_MAX_SCORE = 1000;
-const STOP_MIN_SCORE = 100;
+const STOP_MAX_SCORE = 600;
+const STOP_MIN_SCORE = 300;
 /** 7.77초 멈추기: 목표 시간 기본값·허용 범위(ms), 목표 시간 뒤 더 기다리는 시간, 타이머를 가리는 시점. */
 const STOP_TARGET_DEFAULT_MS = 7770;
 const STOP_TARGET_MIN_MS = 1000;
@@ -65,9 +65,13 @@ const STOP_HIDE_AFTER_MS = 2000;
 const STOP_TOLERANCE_EARLY_MS = 100;
 const STOP_TOLERANCE_LATE_MS = 400;
 
-/** 베팅 가위바위보: 판돈 선택지(현재 점수의 %)와 0이 아닌 판돈의 최소값. 올인을 막으려면 100을 뺀다. */
+/**
+ * 베팅 가위바위보: 판돈 선택지(현재 점수의 %)와 0이 아닌 판돈의 최소값. 올인을 막으려면 100을 뺀다.
+ * 최소 판돈이 0이면 판돈은 내 점수 비례로만 정해진다(0점이면 걸 것이 없어 이겨도 변동이 없다).
+ * 0보다 크게 두면 점수가 적은 사람도 그만큼은 걸게 되어(이기면 +최소 판돈, 져도 가진 점수까지만 잃는다) 추격 장치가 된다.
+ */
 const RPS_BET_OPTIONS = [0, 25, 50, 100];
-const RPS_MIN_STAKE = 300;
+const RPS_MIN_STAKE = 0;
 const RPS_HANDS = ['rock', 'paper', 'scissors'];
 /** 이기는 손 -> 지는 손 */
 const RPS_BEATS = { rock: 'scissors', paper: 'rock', scissors: 'paper' };
